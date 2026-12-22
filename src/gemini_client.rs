@@ -660,6 +660,69 @@ pub fn download_generated_image(
     Err(ClientError::Network(last_err))
 }
 
+pub const FEATURE_MODE_DEEP_RESEARCH: u32 = 1;
+pub const FEATURE_MODE_CANVAS: u32 = 2;
+pub const FEATURE_MODE_NANO_BANANA: u32 = 14;
+pub const FEATURE_MODE_LEARNING: u32 = 24;
+
+pub fn parse_feature_mode(raw: &str) -> Option<u32> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "banana" | "nano-banana" | "nanobanana" | "image" | "imagen" | "image_generation"
+        | "14" => Some(FEATURE_MODE_NANO_BANANA),
+        "deep_research" | "deep-research" | "research" | "1" => Some(FEATURE_MODE_DEEP_RESEARCH),
+        "canvas" | "immersive" | "2" => Some(FEATURE_MODE_CANVAS),
+        "learning" | "24" => Some(FEATURE_MODE_LEARNING),
+        _ => None,
+    }
+}
+
+pub fn build_stream_inner_payload(
+    full_prompt: &str,
+    conv_id: &str,
+    req_id: &str,
+    resp_id: &str,
+    uploaded: &[UploadedFile],
+    feature_mode: Option<u32>,
+) -> String {
+    let prompt_field = if uploaded.is_empty() {
+        format!("[{}]", JsonValue::String(full_prompt.to_string()).to_json_string())
+    } else {
+        let files_json = uploaded
+            .iter()
+            .map(|u| {
+                format!(
+                    "[[{},1],{}]",
+                    JsonValue::String(u.upload_path.clone()).to_json_string(),
+                    JsonValue::String(u.filename.clone()).to_json_string(),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "[{},0,null,[{}]]",
+            JsonValue::String(full_prompt.to_string()).to_json_string(),
+            files_json
+        )
+    };
+    let conv_field = format!(
+        "[{},{},{}]",
+        JsonValue::String(conv_id.to_string()).to_json_string(),
+        JsonValue::String(req_id.to_string()).to_json_string(),
+        JsonValue::String(resp_id.to_string()).to_json_string(),
+    );
+    match feature_mode {
+        Some(fm) if fm > 0 => {
+            // Proto field 2 (index 1) language ["en"] is required when setting field 50 (index 49).
+            let nulls = std::iter::repeat("null")
+                .take(46)
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("[{},[\"en\"],{},{},{}]", prompt_field, conv_field, nulls, fm)
+        }
+        _ => format!("[{},null,{}]", prompt_field, conv_field),
+    }
+}
+
 pub fn send_chat(
     cookie: &str,
     message: &str,
@@ -669,6 +732,7 @@ pub fn send_chat(
     resp_id: &str,
     context_prefix: &str,
     files: &[String],
+    feature_mode: Option<u32>,
 ) -> Result<ChatReply, ClientError> {
     let mut uploaded = Vec::new();
     for fpath in files {
@@ -677,19 +741,27 @@ pub fn send_chat(
             uploaded.push(upload_file(cookie, trimmed)?);
         }
     }
+    // Omit model header when locking Nano Banana so Gemini Web routes directly to Nano Banana 3.
+    let effective_model_id = if feature_mode == Some(FEATURE_MODE_NANO_BANANA) {
+        ""
+    } else {
+        model_id
+    };
     let first = send_chat_once(
         cookie,
         message,
-        model_id,
+        effective_model_id,
         conv_id,
         req_id,
         resp_id,
         context_prefix,
         &uploaded,
+        feature_mode,
     );
     let mut reply = match first {
         Err(ClientError::Network(ref m))
-            if !model_id.is_empty() && (m.contains("timed out") || m.contains("too slow")) =>
+            if !effective_model_id.is_empty()
+                && (m.contains("timed out") || m.contains("too slow")) =>
         {
             send_chat_once(
                 cookie,
@@ -700,6 +772,7 @@ pub fn send_chat(
                 resp_id,
                 context_prefix,
                 &uploaded,
+                feature_mode,
             )?
         }
         other => other?,
@@ -707,7 +780,7 @@ pub fn send_chat(
 
     if !reply.images.is_empty() {
         let out_dir = media_output_dir();
-        for (i, img) in reply.images.iter_mut().enumerate() {
+        for (i, img) in reply.images.iter_mut().take(4).enumerate() {
             if let Ok(saved) = download_generated_image(cookie, &img.url, &out_dir, i + 1) {
                 img.saved_path = Some(saved.to_string_lossy().to_string());
             }
@@ -725,6 +798,7 @@ fn send_chat_once(
     resp_id: &str,
     context_prefix: &str,
     uploaded: &[UploadedFile],
+    feature_mode: Option<u32>,
 ) -> Result<ChatReply, ClientError> {
     let meta = fetch_session_meta(cookie)?;
     let full_prompt = if context_prefix.trim().is_empty() {
@@ -732,35 +806,14 @@ fn send_chat_once(
     } else {
         format!("{}\n\n{}", context_prefix.trim(), message)
     };
-    let inner = if uploaded.is_empty() {
-        format!(
-            "[[{}],null,[{},{},{}]]",
-            JsonValue::String(full_prompt).to_json_string(),
-            JsonValue::String(conv_id.to_string()).to_json_string(),
-            JsonValue::String(req_id.to_string()).to_json_string(),
-            JsonValue::String(resp_id.to_string()).to_json_string(),
-        )
-    } else {
-        let files_json = uploaded
-            .iter()
-            .map(|u| {
-                format!(
-                    "[[{},1],{}]",
-                    JsonValue::String(u.upload_path.clone()).to_json_string(),
-                    JsonValue::String(u.filename.clone()).to_json_string(),
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        format!(
-            "[[{},0,null,[{}]],null,[{},{},{}]]",
-            JsonValue::String(full_prompt).to_json_string(),
-            files_json,
-            JsonValue::String(conv_id.to_string()).to_json_string(),
-            JsonValue::String(req_id.to_string()).to_json_string(),
-            JsonValue::String(resp_id.to_string()).to_json_string(),
-        )
-    };
+    let inner = build_stream_inner_payload(
+        &full_prompt,
+        conv_id,
+        req_id,
+        resp_id,
+        uploaded,
+        feature_mode,
+    );
     let mut extra_headers: Vec<(&str, String)> = vec![
         ("Origin", "https://gemini.google.com".to_string()),
         ("Referer", "https://gemini.google.com/".to_string()),

@@ -1,7 +1,8 @@
 // Clean-room JSON-RPC 2.0 MCP stdio server for ZRagy (zero external crates).
 
 use crate::gemini_client::{
-    list_remote_chats, pick_model, read_remote_chat, send_chat, sync_models, ClientError,
+    list_remote_chats, parse_feature_mode, pick_model, read_remote_chat, send_chat, sync_models,
+    ClientError, FEATURE_MODE_NANO_BANANA,
 };
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
@@ -47,6 +48,18 @@ fn list_tools_result() -> JsonValue {
                     ("session_key", obj(vec![("type", JsonValue::String("string".to_string()))])),
                     ("message", obj(vec![("type", JsonValue::String("string".to_string()))])),
                     ("model", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    (
+                        "feature_mode",
+                        obj(vec![
+                            ("type", JsonValue::String("string".to_string())),
+                            (
+                                "description",
+                                JsonValue::String(
+                                    "Optional Gemini Web tool lock: banana/image (14, Nano Banana 3), deep_research (1), canvas (2), learning (24).".to_string(),
+                                ),
+                            ),
+                        ]),
+                    ),
                     (
                         "files",
                         obj(vec![
@@ -116,6 +129,49 @@ fn list_tools_result() -> JsonValue {
                     obj(vec![("type", JsonValue::String("string".to_string()))]),
                 )]),
                 vec!["session_key"],
+            ),
+            tool_def(
+                "zragy_generate_image",
+                "Generate or edit images directly with Gemini Web Nano Banana 3 (locked FEATURE_MODE_IMAGE_GENERATION = 14) using Gemini Web quota. Saves downloaded full-res images to /storage/emulated/0/Pictures/ZRagy/ and returns file:// links.",
+                obj(vec![
+                    (
+                        "prompt",
+                        obj(vec![
+                            ("type", JsonValue::String("string".to_string())),
+                            (
+                                "description",
+                                JsonValue::String("Image description or edit instruction.".to_string()),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "aspect_ratio",
+                        obj(vec![
+                            ("type", JsonValue::String("string".to_string())),
+                            (
+                                "description",
+                                JsonValue::String(
+                                    "Optional aspect ratio: 1:1, 16:9, 9:16, 4:3, or 3:4.".to_string(),
+                                ),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "files",
+                        obj(vec![
+                            ("type", JsonValue::String("array".to_string())),
+                            ("items", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                            (
+                                "description",
+                                JsonValue::String(
+                                    "Optional local reference image paths for Nano Banana image-to-image editing.".to_string(),
+                                ),
+                            ),
+                        ]),
+                    ),
+                    ("session_key", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                ]),
+                vec!["prompt"],
             ),
             tool_def(
                 "zragy_history",
@@ -316,27 +372,72 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
             ]);
             text_result(&res.to_json_pretty(), false)
         }
-        "zragy_relay_chat" | "zragy_task_start" => {
+        "zragy_relay_chat" | "zragy_task_start" | "zragy_generate_image" => {
+            let is_banana_tool = name == "zragy_generate_image";
             let session_key = args
                 .get("session_key")
                 .and_then(|v| v.as_str())
-                .unwrap_or("task-standalone");
-            let message = match args
-                .get("message")
-                .or_else(|| args.get("prompt"))
+                .unwrap_or(if is_banana_tool {
+                    "banana-standalone"
+                } else {
+                    "task-standalone"
+                });
+            let raw_message = match args
+                .get("prompt")
+                .or_else(|| args.get("message"))
                 .and_then(|v| v.as_str())
             {
                 Some(m) if !m.trim().is_empty() => m,
-                _ => return text_result("message is required", true),
+                _ => {
+                    return text_result(
+                        if is_banana_tool {
+                            "prompt is required"
+                        } else {
+                            "message is required"
+                        },
+                        true,
+                    )
+                }
             };
+            let aspect_ratio = if is_banana_tool {
+                args.get("aspect_ratio")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("")
+            } else {
+                ""
+            };
+            let message_owned = if !aspect_ratio.is_empty() {
+                format!("{}\nAspect ratio: {}.", raw_message.trim(), aspect_ratio)
+            } else {
+                raw_message.to_string()
+            };
+            let message = message_owned.as_str();
             let cfg = load_config(base);
             let mut relay = load_relay(base, session_key, &cfg.default_model);
             let requested_model = args
                 .get("model")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
-                .unwrap_or(&relay.model)
+                .unwrap_or(if is_banana_tool { "banana" } else { &relay.model })
                 .to_string();
+            let explicit_feature_mode = args
+                .get("feature_mode")
+                .and_then(|v| v.as_str())
+                .and_then(parse_feature_mode);
+            let feature_mode = if is_banana_tool {
+                Some(FEATURE_MODE_NANO_BANANA)
+            } else if explicit_feature_mode.is_some() {
+                explicit_feature_mode
+            } else if matches!(
+                requested_model.trim().to_ascii_lowercase().as_str(),
+                "banana" | "nano-banana" | "nanobanana" | "image" | "imagen"
+            ) {
+                Some(FEATURE_MODE_NANO_BANANA)
+            } else {
+                None
+            };
             let context_prefix = if !relay.prior_synced {
                 args.get("prior_context")
                     .and_then(|v| v.as_str())
@@ -405,6 +506,7 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                     use_resp,
                     context_prefix,
                     &files,
+                    feature_mode,
                 );
                 if matches!(res, Err(ClientError::Parse(_))) && !use_conv.is_empty() {
                     res = send_chat(
@@ -416,6 +518,7 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                         "",
                         context_prefix,
                         &files,
+                        feature_mode,
                     );
                 }
                 match res {
@@ -431,7 +534,11 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                         let _ = save_relay(base, &relay);
                         let mut out_text = reply.text;
                         if !reply.images.is_empty() {
-                            out_text.push_str("\n\n### Gambar Dihasilkan (Gemini Web)");
+                            if feature_mode == Some(FEATURE_MODE_NANO_BANANA) {
+                                out_text.push_str("\n\n### Gambar Dihasilkan (Nano Banana / Gemini Web)");
+                            } else {
+                                out_text.push_str("\n\n### Gambar Dihasilkan (Gemini Web)");
+                            }
                             for img in &reply.images {
                                 if let Some(ref sp) = img.saved_path {
                                     let bname = Path::new(sp)
@@ -597,7 +704,7 @@ pub fn handle_rpc_line(base: &Path, line: &str) -> Option<String> {
                 "serverInfo",
                 obj(vec![
                     ("name", JsonValue::String("zragy".to_string())),
-                    ("version", JsonValue::String("1.1.0-zr".to_string())),
+                    ("version", JsonValue::String("1.1.1-zr".to_string())),
                 ]),
             ),
         ]),

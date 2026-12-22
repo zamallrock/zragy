@@ -5,6 +5,7 @@ use std::fs;
 use std::process;
 use zragy::gemini_client::{
     list_remote_chats, pick_model, read_remote_chat, send_chat, sync_models,
+    FEATURE_MODE_NANO_BANANA,
 };
 use zragy::storage::{
     account_id_from_email, current_day_key, load_accounts, load_config, now_ms,
@@ -14,12 +15,13 @@ use zragy::storage::{
 
 fn usage() {
     eprintln!(
-        "zragy 1.1.0-zr (Pure Rust)\n\
+        "zragy 1.1.1-zr (Pure Rust)\n\
          Usage:\n\
            zragy version\n\
            zragy status\n\
            zragy sync\n\
            zragy chat [--file <path>]... <prompt>\n\
+           zragy banana [--file <path>]... <prompt>\n\
            zragy history [list|read <c_xxx>]\n\
            zragy config set default-relay <true|false>\n\
            zragy config set default-model <model>\n\
@@ -40,7 +42,7 @@ fn main() {
 
     match args[0].as_str() {
         "version" | "--version" | "-V" => {
-            println!("zragy 1.1.0-zr");
+            println!("zragy 1.1.1-zr");
         }
         "status" => {
             let cfg = load_config(&base);
@@ -270,7 +272,8 @@ fn main() {
                 }
             }
         }
-        "chat" => {
+        "chat" | "banana" | "image" => {
+            let is_banana = args[0] == "banana" || args[0] == "image";
             if args.len() < 2 {
                 usage();
                 process::exit(2);
@@ -312,10 +315,19 @@ fn main() {
                     process::exit(1);
                 }
             };
-            let model_id = pick_model(&accounts[idx].available_models, &cfg.default_model)
-                .map(|m| m.mode_id.clone())
-                .unwrap_or_default();
-            match send_chat(&accounts[idx].cookie, &prompt, &model_id, "", "", "", "", &files) {
+            let model_id = if is_banana {
+                String::new()
+            } else {
+                pick_model(&accounts[idx].available_models, &cfg.default_model)
+                    .map(|m| m.mode_id.clone())
+                    .unwrap_or_default()
+            };
+            let fm = if is_banana {
+                Some(FEATURE_MODE_NANO_BANANA)
+            } else {
+                None
+            };
+            match send_chat(&accounts[idx].cookie, &prompt, &model_id, "", "", "", "", &files, fm) {
                 Ok(reply) => {
                     let _ = record_usage(&base, &mut accounts[idx], prompt.len(), reply.text.len());
                     println!("{}", reply.text);

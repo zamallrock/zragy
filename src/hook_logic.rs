@@ -214,15 +214,18 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
 
         // Activate /zragy or /zragy-<slug>.
         let requested_model = if let Some(slug) = cmd.strip_prefix("/zragy-") {
-            if !slug.is_empty() {
-                slug.to_string()
-            } else {
-                cfg.default_model.clone()
+            match slug.to_ascii_lowercase().as_str() {
+                "banana" | "nano-banana" | "nanobanana" | "image" | "imagen" => {
+                    "banana".to_string()
+                }
+                "" => cfg.default_model.clone(),
+                _ => slug.to_string(),
             }
         } else {
             cfg.default_model.clone()
         };
 
+        let is_banana = requested_model == "banana";
         state.relay_enabled = true;
         state.explicit_off = false;
         state.model = requested_model.clone();
@@ -238,14 +241,23 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
         } else {
             ""
         };
-        let prompt_note = if rest.is_empty() {
+        let prompt_note = if is_banana {
+            if rest.is_empty() {
+                "Mode ZRagy Nano Banana 3 terkunci (`FEATURE_MODE_IMAGE_GENERATION = 14`). Sampaikan ke user bahwa mode buat/edit gambar Nano Banana aktif, atau teruskan prompt gambar berikutnya ke subagent `flash_lite` -> MCP `zragy_generate_image` (DILARANG memakai `image-generator` lokal).".to_string()
+            } else {
+                format!(
+                    "Mode ZRagy Nano Banana 3 terkunci (`FEATURE_MODE_IMAGE_GENERATION = 14`). Delegasikan pesan user ke subagent `flash_lite` -> MCP `zragy_generate_image` (`prompt=\"<pesan user>\"`, `session_key=\"{}\"`). Jika user melampirkan gambar referensi, sertakan di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal. Tampilkan link file gambar hasil ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.",
+                    state.session_key
+                )
+            }
+        } else if rest.is_empty() {
             format!(
-                "ZRagy aktif (model `{}`). Sampaikan ke user bahwa mode ZRagy sudah aktif, atau teruskan pesan berikutnya ke subagent `flash_lite` -> MCP `zragy_relay_chat`.{}",
+                "ZRagy aktif (model `{}`). Sampaikan ke user bahwa mode ZRagy sudah aktif, atau teruskan pesan berikutnya ke subagent `flash_lite` -> MCP `zragy_relay_chat` (atau `zragy_generate_image` untuk gambar/logo).{}",
                 requested_model, sync_hint
             )
         } else {
             format!(
-                "ZRagy aktif (model `{}`). Saat mode ZRagy aktif, SEMUA fitur Gemini (chat, buat gambar/logo, analisis foto/screenshot/PDF/file, cari info web, riset, nulis, kode) WAJIB diteruskan ke subagent `flash_lite` -> MCP `zragy_relay_chat` (`session_key=\"{}\"`, `message=\"<pesan user>\"`, `model=\"{}\"`). Jika user melampirkan gambar/file di chat, teruskan path-nya di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal atau `search_web` lokal saat ZRagy aktif. Jika `zragy_relay_chat` mengembalikan gambar lokal, tampilkan link file gambarnya ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.{}",
+                "ZRagy aktif (model `{}`). Saat mode ZRagy aktif, SEMUA fitur Gemini diteruskan ke subagent `flash_lite`: untuk buat/edit gambar/logo WAJIB panggil MCP `zragy_generate_image` (Nano Banana 3 terkunci); untuk chat/analisis foto/screenshot/PDF/file/web search/riset/kode panggil MCP `zragy_relay_chat` (`session_key=\"{}\"`, `message=\"<pesan user>\"`, `model=\"{}\"`). Jika user melampirkan gambar/file di chat, teruskan path-nya di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal atau `search_web` lokal saat ZRagy aktif. Jika hasil mengembalikan gambar lokal, tampilkan link file gambarnya ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.{}",
                 requested_model, state.session_key, requested_model, sync_hint
             )
         };
@@ -280,10 +292,17 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
         } else {
             ""
         };
-        let instr = format!(
-            "Mode ZRagy aktif (model `{}`). Saat mode ZRagy aktif, SEMUA fitur Gemini (chat, buat gambar/logo, analisis foto/screenshot/PDF/file, cari info web, riset, nulis, kode) WAJIB diteruskan ke subagent `flash_lite` -> MCP `zragy_relay_chat` (`session_key=\"{}\"`, `message=\"<pesan user>\"`, `model=\"{}\"`). Jika user melampirkan gambar/file di chat, teruskan path-nya di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal atau `search_web` lokal saat ZRagy aktif. Jika `zragy_relay_chat` mengembalikan gambar lokal, tampilkan link file gambarnya ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.{}",
-            state.model, state.session_key, state.model, sync_hint
-        );
+        let instr = if state.model == "banana" {
+            format!(
+                "Mode ZRagy Nano Banana 3 terkunci (`FEATURE_MODE_IMAGE_GENERATION = 14`). Delegasikan pesan user ke subagent `flash_lite` -> MCP `zragy_generate_image` (`prompt=\"<pesan user>\"`, `session_key=\"{}\"`). Jika user melampirkan gambar referensi, sertakan di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal. Tampilkan link file gambar hasil ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.",
+                state.session_key
+            )
+        } else {
+            format!(
+                "Mode ZRagy aktif (model `{}`). Saat mode ZRagy aktif, SEMUA fitur Gemini diteruskan ke subagent `flash_lite`: untuk buat/edit gambar/logo WAJIB panggil MCP `zragy_generate_image` (Nano Banana 3 terkunci); untuk chat/analisis foto/screenshot/PDF/file/web search/riset/kode panggil MCP `zragy_relay_chat` (`session_key=\"{}\"`, `message=\"<pesan user>\"`, `model=\"{}\"`). Jika user melampirkan gambar/file di chat, teruskan path-nya di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal atau `search_web` lokal saat ZRagy aktif. Jika hasil mengembalikan gambar lokal, tampilkan link file gambarnya ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.{}",
+                state.model, state.session_key, state.model, sync_hint
+            )
+        };
         return hook_result(vec![system_step(&instr, None)], false);
     }
 

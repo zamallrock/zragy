@@ -6,9 +6,10 @@ description: Route chat, image generation, multimodal Vision/file analysis, web 
 # ZRagy Commands
 
 - `/zragy` — Enable Gemini Web relay for this conversation using `auto-best`.
+- `/zragy-banana` — Lock Gemini Web to **Nano Banana 3** (`FEATURE_MODE_IMAGE_GENERATION = 14`) for image generation and editing via MCP `zragy_generate_image`.
 - `/zragy-<slug>` — Enable relay with a specific synced model (for example `/zragy-helium`, `/zragy-neon`, `/zragy-carbon`).
 - `/zragy-off` — Turn off relay and return immediately to the local Antigravity model (keeps the bound Gemini Web conversation ID intact).
 - `/zragy status` — Show ON/OFF status, active account email, model, local daily request count, and binding state.
 - `/zragy reset` — Clear the bound Gemini Web conversation ID and start fresh in this chat.
 
-When relay mode is enabled, delegate ALL normal Gemini features (chat, image/logo generation, photo/PDF/file analysis, web search, research, coding drafts) to a lightweight `flash_lite` subagent calling MCP `zragy_relay_chat` with `session_key`, `message`, `model`, optional `files: ["<path>"]` for Vision/document uploads, and optional `prior_context` (first turn only) or `local_context` (delta after `/zragy-off` resume). Do NOT use local `image-generator` or local `search_web` while ZRagy is active. Use MCP `zragy_history` (`list`, `read`, `bind`) to browse or attach existing Gemini Web app conversations.
+When relay mode is enabled, delegate ALL normal Gemini features to a lightweight `flash_lite` subagent: call MCP `zragy_generate_image` (locked Nano Banana 3) for image/logo generation or editing, and call MCP `zragy_relay_chat` with `session_key`, `message`, `model`, optional `files: ["<path>"]`, optional `prior_context` (first turn only), or `local_context` (delta after `/zragy-off` resume) for chat/Vision/web search/docs. Do NOT use local `image-generator` or local `search_web` while ZRagy is active. Use MCP `zragy_history` (`list`, `read`, `bind`) to browse or attach existing Gemini Web app conversations.

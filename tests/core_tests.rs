@@ -1,9 +1,10 @@
 use std::fs;
 use std::path::PathBuf;
 use zragy::gemini_client::{
-    build_model_header, clean_reply_text, detect_image_ext, extract_email_from_html,
-    extract_minimal_media_cookie, guess_mime_type, is_valid_mode_id,
+    build_model_header, build_stream_inner_payload, clean_reply_text, detect_image_ext,
+    extract_email_from_html, extract_minimal_media_cookie, guess_mime_type, is_valid_mode_id,
     parse_models_from_batchexecute, parse_session_meta_from_html, pick_model,
+    FEATURE_MODE_NANO_BANANA,
 };
 use zragy::hook_logic::handle_pre_invocation;
 use zragy::json::parse_json;
@@ -151,7 +152,7 @@ fn test_mcp_initialize_and_tools_list() {
         .and_then(|r| r.get("tools"))
         .and_then(|t| t.as_array())
         .expect("tools array");
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 8);
 
     let notif = handle_rpc_line(
         &dir,
@@ -490,5 +491,42 @@ fn test_hook_instruction_routes_images_and_files_to_zragy() {
     assert!(out.contains("image-generator"));
     assert!(out.contains("search_web"));
     assert!(!out.contains("/zragy-off` agar model Antigravity lokal"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_nano_banana_feature_mode_payload_index_49() {
+    let locked = build_stream_inner_payload(
+        "ZR emblem",
+        "",
+        "",
+        "",
+        &[],
+        Some(FEATURE_MODE_NANO_BANANA),
+    );
+    let v = parse_json(&locked).expect("valid locked payload json");
+    let arr = v.as_array().expect("top array");
+    assert_eq!(arr.len(), 50);
+    assert_eq!(arr[1].as_array().and_then(|a| a.first()).and_then(|x| x.as_str()), Some("en"));
+    assert_eq!(arr[49].as_u64(), Some(14));
+
+    let normal = build_stream_inner_payload("halo", "", "", "", &[], None);
+    let vn = parse_json(&normal).expect("valid normal payload json");
+    assert_eq!(vn.as_array().expect("top array").len(), 3);
+}
+
+#[test]
+fn test_zragy_banana_slash_command_locks_generate_image() {
+    let dir = temp_dir("banana-slash");
+    let out = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"b1","invocationNum":0,"lastUserInput":"/zragy-banana logo ZR neon"}"#,
+    );
+    assert!(out.contains("zragy_generate_image"));
+    assert!(out.contains("Nano Banana 3"));
+    assert!(out.contains("image-generator"));
+    let st = load_relay(&dir, "b1", "auto-best");
+    assert!(st.relay_enabled);
+    assert_eq!(st.model, "banana");
     let _ = fs::remove_dir_all(&dir);
 }

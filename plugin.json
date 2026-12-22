@@ -1,8 +1,8 @@
 {
   "name": "zragy",
   "displayName": "ZRagy",
-  "version": "1.1.0-zr",
-  "description": "Clean-room Pure Rust plugin bringing full Gemini Web features (chat, image generation, multimodal Vision/file uploads, web search, chat history, dynamic model sync, and multi-account 429 failover) to Antigravity ZR Android and Desktop.",
+  "version": "1.1.1-zr",
+  "description": "Clean-room Pure Rust plugin bringing full Gemini Web features (chat, locked Nano Banana 3 image generation/editing, multimodal Vision/file uploads, web search, chat history, dynamic model sync, and multi-account 429 failover) to Antigravity ZR Android and Desktop.",
   "license": "Apache-2.0",
   "author": {
     "name": "zamallrock"
