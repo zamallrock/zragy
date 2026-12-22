@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use zragy::gemini_client::{
     build_model_header, extract_email_from_html, is_valid_mode_id, parse_models_from_batchexecute,
-    pick_model,
+    parse_session_meta_from_html, pick_model,
 };
 use zragy::hook_logic::handle_pre_invocation;
 use zragy::json::parse_json;
@@ -275,4 +275,14 @@ fn test_model_header_validation() {
     let hdr = build_model_header("0123456789abcdef").expect("header");
     assert!(hdr.contains("\"0123456789abcdef\""));
     assert!(build_model_header("bad").is_none());
+}
+
+#[test]
+fn test_session_meta_allows_embedded_servicelogin_when_csrf_present() {
+    let html = r#"<a href="https://accounts.google.com/ServiceLogin">Add</a><script>{"SNlM0e":"tok123","cfb2h":"bl1","FdrFJe":"sid1","oPEP7c":"ok@gmail.com"}</script>"#;
+    let meta = parse_session_meta_from_html(200, html, true).expect("valid logged-in html");
+    assert_eq!(meta.csrf_token, "tok123");
+    assert_eq!(meta.email, "ok@gmail.com");
+    assert!(parse_session_meta_from_html(302, html, true).is_err());
+    assert!(parse_session_meta_from_html(200, "<html>no token</html>", true).is_err());
 }

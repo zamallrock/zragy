@@ -159,22 +159,21 @@ pub fn extract_email_from_html(html: &str) -> Option<String> {
     None
 }
 
-pub fn fetch_session_meta(cookie: &str) -> Result<SessionMeta, ClientError> {
-    let (code, html) = curl_request("https://gemini.google.com/app", cookie, None, None, &[], 20)?;
-    if code == 302 || code == 303 || html.contains("accounts.google.com/ServiceLogin") {
+pub fn parse_session_meta_from_html(code: u16, html: &str, require_csrf: bool) -> Result<SessionMeta, ClientError> {
+    if code == 302 || code == 303 {
         return Err(ClientError::AuthExpired(
             "redirected to Google login".to_string(),
         ));
     }
-    let csrf_token = extract_between(&html, "\"SNlM0e\":\"", '"')
+    let csrf_token = extract_between(html, "\"SNlM0e\":\"", '"')
         .unwrap_or_default();
-    let build_label = extract_between(&html, "\"cfb2h\":\"", '"')
+    let build_label = extract_between(html, "\"cfb2h\":\"", '"')
         .unwrap_or_default();
-    let session_id = extract_between(&html, "\"FdrFJe\":\"", '"')
+    let session_id = extract_between(html, "\"FdrFJe\":\"", '"')
         .unwrap_or_default();
-    let email = extract_email_from_html(&html).unwrap_or_default();
+    let email = extract_email_from_html(html).unwrap_or_default();
 
-    if csrf_token.is_empty() && !cookie.is_empty() {
+    if csrf_token.is_empty() && require_csrf {
         return Err(ClientError::AuthExpired(
             "session token missing in Gemini page (cookie may be expired)".to_string(),
         ));
@@ -185,6 +184,11 @@ pub fn fetch_session_meta(cookie: &str) -> Result<SessionMeta, ClientError> {
         session_id,
         email,
     })
+}
+
+pub fn fetch_session_meta(cookie: &str) -> Result<SessionMeta, ClientError> {
+    let (code, html) = curl_request("https://gemini.google.com/app", cookie, None, None, &[], 20)?;
+    parse_session_meta_from_html(code, &html, !cookie.is_empty())
 }
 
 pub fn slugify(raw: &str) -> String {
@@ -216,12 +220,17 @@ pub fn sync_models(cookie: &str) -> Result<(SessionMeta, Vec<ModelInfo>), Client
         url_encode(f_req),
         url_encode(&meta.csrf_token)
     );
+    let extra_headers = vec![
+        ("Origin", "https://gemini.google.com".to_string()),
+        ("Referer", "https://gemini.google.com/".to_string()),
+        ("X-Same-Domain", "1".to_string()),
+    ];
     let (_code, resp) = curl_request(
         &url,
         cookie,
         Some(&body),
         Some("application/x-www-form-urlencoded;charset=UTF-8"),
-        &[],
+        &extra_headers,
         20,
     )?;
     let models = parse_models_from_batchexecute(&resp);
@@ -266,13 +275,16 @@ fn collect_models_recursive(val: &JsonValue, out: &mut Vec<ModelInfo>) {
             if arr.len() >= 2 {
                 if let (Some(id), Some(name)) = (arr[0].as_str(), arr[1].as_str()) {
                     let is_hex16 = id.len() == 16 && id.chars().all(|c| c.is_ascii_hexdigit());
-                    if is_hex16 && !name.trim().is_empty() {
-                        let slug = slugify(name);
+                    let trimmed_name = name.trim();
+                    let name_is_hex16 = trimmed_name.len() == 16
+                        && trimmed_name.chars().all(|c| c.is_ascii_hexdigit());
+                    if is_hex16 && !trimmed_name.is_empty() && !name_is_hex16 {
+                        let slug = slugify(trimmed_name);
                         let tier = infer_tier(&slug);
                         out.push(ModelInfo {
                             mode_id: id.to_string(),
                             slug: if slug.is_empty() { id.to_string() } else { slug },
-                            display_name: name.trim().to_string(),
+                            display_name: trimmed_name.to_string(),
                             tier,
                         });
                     }
@@ -298,6 +310,8 @@ fn infer_tier(slug: &str) -> u32 {
         70
     } else if slug.contains("helium") || slug.contains("flash") {
         50
+    } else if slug == "auto" {
+        40
     } else {
         60
     }
@@ -350,33 +364,27 @@ pub fn send_chat(
         format!("{}\n\n{}", context_prefix.trim(), message)
     };
     let inner = format!(
-        "[[{},0,null,null,null,null,0],[\"en\"],[{},{},{}],null,null,null,[1],null,null,1,0,null,null,null,null,null,null,0]",
+        "[[{}],null,[{},{},{}]]",
         JsonValue::String(full_prompt).to_json_string(),
-        if conv_id.is_empty() {
-            "null".to_string()
-        } else {
-            JsonValue::String(conv_id.to_string()).to_json_string()
-        },
-        if req_id.is_empty() {
-            "null".to_string()
-        } else {
-            JsonValue::String(req_id.to_string()).to_json_string()
-        },
-        if resp_id.is_empty() {
-            "null".to_string()
-        } else {
-            JsonValue::String(resp_id.to_string()).to_json_string()
-        },
+        JsonValue::String(conv_id.to_string()).to_json_string(),
+        JsonValue::String(req_id.to_string()).to_json_string(),
+        JsonValue::String(resp_id.to_string()).to_json_string(),
     );
-    let mut extra_headers: Vec<(&str, String)> = Vec::new();
+    let mut extra_headers: Vec<(&str, String)> = vec![
+        ("Origin", "https://gemini.google.com".to_string()),
+        ("Referer", "https://gemini.google.com/".to_string()),
+        ("X-Same-Domain", "1".to_string()),
+    ];
     if let Some(hval) = build_model_header(model_id) {
         extra_headers.push(("x-goog-ext-525001261-jspb", hval));
     }
+    let reqid = (crate::storage::now_ms() % 900_000) + 100_000;
     let f_req = format!("[null,{}]", JsonValue::String(inner).to_json_string());
     let url = format!(
-        "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?bl={}&f.sid={}&rt=c",
+        "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?bl={}&f.sid={}&_reqid={}&rt=c",
         url_encode(&meta.build_label),
-        url_encode(&meta.session_id)
+        url_encode(&meta.session_id),
+        reqid
     );
     let body = format!(
         "f.req={}&at={}&",
