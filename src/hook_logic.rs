@@ -2,8 +2,10 @@
 
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
-    load_accounts, load_config, load_relay, now_ms, pick_ready_account, save_relay,
+    load_accounts, load_config, load_relay, now_ms, pick_ready_account, relay_exists, save_relay,
 };
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 fn system_step(model_text: &str, user_markdown: Option<&str>) -> JsonValue {
@@ -56,6 +58,47 @@ fn parse_slash_command(trimmed: &str) -> Option<(&str, &str)> {
     }
 }
 
+fn is_non_user_wakeup(input: &JsonValue) -> bool {
+    let tpath = input
+        .get("transcriptPath")
+        .or_else(|| input.get("transcript_path"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if tpath.is_empty() {
+        return false;
+    }
+    let mut f = match File::open(tpath) {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    let len = match f.metadata() {
+        Ok(m) => m.len(),
+        Err(_) => return false,
+    };
+    let start = len.saturating_sub(8192);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return false;
+    }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let last_line = match text.lines().rev().find(|l| !l.trim().is_empty()) {
+        Some(l) => l.trim(),
+        None => return false,
+    };
+    let val = match parse_json(last_line) {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    match val.get("type").and_then(|v| v.as_str()) {
+        Some(t) => t != "USER_INPUT",
+        None => false,
+    }
+}
+
 pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
     let input = match parse_json(stdin_json) {
         Ok(v) => v,
@@ -71,15 +114,37 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
         return "{}".to_string();
     }
 
+    // Never hijack subagents.
+    let parent_conv = input
+        .get("parentConversationId")
+        .or_else(|| input.get("parent_conversation_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if !parent_conv.is_empty() {
+        return "{}".to_string();
+    }
+
     let conv_id = input
         .get("conversationId")
+        .or_else(|| input.get("conversation_id"))
         .and_then(|v| v.as_str())
         .unwrap_or("default");
     let last_input = input
         .get("lastUserInput")
+        .or_else(|| input.get("last_user_input"))
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim();
+
+    if last_input.is_empty() {
+        return "{}".to_string();
+    }
+
+    // Skip duplicate hook injections triggered by subagent/task wakeups instead of a new user turn.
+    if is_non_user_wakeup(&input) {
+        return "{}".to_string();
+    }
 
     let cfg = load_config(base);
     let mut state = load_relay(base, conv_id, &cfg.default_model);
@@ -89,6 +154,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
     if let Some((cmd, rest)) = parse_slash_command(last_input) {
         if cmd == "/zragy-off" {
             state.relay_enabled = false;
+            state.explicit_off = true;
             if !state.gemini_conversation_id.is_empty() {
                 state.dirty_since_off = true;
             }
@@ -158,6 +224,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
         };
 
         state.relay_enabled = true;
+        state.explicit_off = false;
         state.model = requested_model.clone();
         if let Some(acc) = pick_ready_account(&accounts, &cfg.active_account_id, now) {
             state.account_email = acc.email.clone();
@@ -178,7 +245,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             )
         } else {
             format!(
-                "ZRagy aktif (model `{}`). Delegasikan pesan user ke subagent ringan `flash_lite` untuk memanggil MCP `zragy_relay_chat` dengan `session_key=\"{}\"` dan `model=\"{}\"`.{}",
+                "ZRagy aktif (model `{}`). Delegasikan pesan user ke subagent ringan `flash_lite` untuk memanggil MCP `zragy_relay_chat` dengan `session_key=\"{}\"`, `message=\"<pesan user>\"`, `model=\"{}\"`. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.{}",
                 requested_model, state.session_key, requested_model, sync_hint
             )
         };
@@ -186,7 +253,17 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
     }
 
     // Normal (non-slash) message.
-    if !state.relay_enabled && cfg.default_relay {
+    let initial_steps = input
+        .get("initialNumSteps")
+        .or_else(|| input.get("initial_num_steps"))
+        .and_then(|v| v.as_u64());
+    let is_new_chat = initial_steps.map(|n| n <= 3).unwrap_or(true);
+    if !state.relay_enabled
+        && !state.explicit_off
+        && cfg.default_relay
+        && !relay_exists(base, conv_id)
+        && is_new_chat
+    {
         state.relay_enabled = true;
         let _ = save_relay(base, &state);
     }
@@ -204,7 +281,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             ""
         };
         let instr = format!(
-            "Mode ZRagy aktif (model `{}`). Delegasikan pesan user ke subagent `flash_lite` -> MCP `zragy_relay_chat` (`session_key=\"{}\"`, `model=\"{}\"`).{}",
+            "Mode ZRagy aktif (model `{}`). Delegasikan pesan user ke subagent `flash_lite` -> MCP `zragy_relay_chat` (`session_key=\"{}\"`, `message=\"<pesan user>\"`, `model=\"{}\"`). Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.{}",
             state.model, state.session_key, state.model, sync_hint
         );
         return hook_result(vec![system_step(&instr, None)], false);

@@ -58,6 +58,7 @@ pub struct RelayState {
     pub subagent_id: String,
     pub dirty_since_off: bool,
     pub prior_synced: bool,
+    pub explicit_off: bool,
 }
 
 impl RelayState {
@@ -73,6 +74,7 @@ impl RelayState {
             subagent_id: String::new(),
             dirty_since_off: false,
             prior_synced: false,
+            explicit_off: false,
         }
     }
 }
@@ -188,6 +190,12 @@ pub fn accounts_dir(base: &Path) -> PathBuf {
 
 pub fn relays_dir(base: &Path) -> PathBuf {
     base.join("relays")
+}
+
+pub fn relay_exists(base: &Path, session_key: &str) -> bool {
+    relays_dir(base)
+        .join(format!("{}.json", sanitize_session_key(session_key)))
+        .exists()
 }
 
 pub fn load_config(base: &Path) -> Config {
@@ -449,6 +457,10 @@ pub fn load_relay(base: &Path, session_key: &str, default_model: &str) -> RelayS
             .get("prior_synced")
             .and_then(|x| x.as_bool())
             .unwrap_or(false),
+        explicit_off: v
+            .get("explicit_off")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
     }
 }
 
@@ -473,6 +485,7 @@ pub fn save_relay(base: &Path, state: &RelayState) -> Result<(), String> {
         ("subagent_id", JsonValue::String(state.subagent_id.clone())),
         ("dirty_since_off", JsonValue::Bool(state.dirty_since_off)),
         ("prior_synced", JsonValue::Bool(state.prior_synced)),
+        ("explicit_off", JsonValue::Bool(state.explicit_off)),
     ]);
     let path = relays_dir(base).join(format!("{}.json", sanitize_session_key(&state.session_key)));
     write_atomic_0600(&path, &v.to_json_pretty())

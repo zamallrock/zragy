@@ -288,7 +288,11 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 .get("session_key")
                 .and_then(|v| v.as_str())
                 .unwrap_or("task-standalone");
-            let message = match args.get("message").and_then(|v| v.as_str()) {
+            let message = match args
+                .get("message")
+                .or_else(|| args.get("prompt"))
+                .and_then(|v| v.as_str())
+            {
                 Some(m) if !m.trim().is_empty() => m,
                 _ => return text_result("message is required", true),
             };

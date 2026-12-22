@@ -55,6 +55,8 @@ fn curl_request(
     content_type: Option<&str>,
     extra_headers: &[(&str, String)],
     timeout_secs: u64,
+    stall_timeout_secs: Option<u64>,
+    allow_partial_timeout: bool,
 ) -> Result<(u16, String), ClientError> {
     let mut cfg = String::new();
     cfg.push_str(&format!("url = \"{}\"\n", curl_escape_cfg(url)));
@@ -63,6 +65,10 @@ fn curl_request(
     cfg.push_str("show-error\n");
     cfg.push_str("compressed\n");
     cfg.push_str(&format!("max-time = {}\n", timeout_secs));
+    if let Some(st) = stall_timeout_secs {
+        cfg.push_str("speed-limit = 100\n");
+        cfg.push_str(&format!("speed-time = {}\n", st));
+    }
     cfg.push_str("write-out = \"\\n__ZRAGY_HTTP__:%{http_code}\"\n");
     cfg.push_str("user-agent = \"Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36\"\n");
     if !cookie.trim().is_empty() {
@@ -108,6 +114,18 @@ fn curl_request(
         .map_err(|e| ClientError::Network(format!("wait curl failed: {}", e)))?;
 
     if !out.status.success() {
+        let marker = "\n__ZRAGY_HTTP__:";
+        if allow_partial_timeout && out.status.code() == Some(28) {
+            let partial = String::from_utf8_lossy(&out.stdout).to_string();
+            if partial.contains("wrb.fr") {
+                let cleaned = if let Some(idx) = partial.rfind(marker) {
+                    partial[..idx].to_string()
+                } else {
+                    partial
+                };
+                return Ok((200, cleaned));
+            }
+        }
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(ClientError::Network(if stderr.is_empty() {
             format!("curl exit {}", out.status)
@@ -188,7 +206,7 @@ pub fn parse_session_meta_from_html(code: u16, html: &str, require_csrf: bool) -
 }
 
 pub fn fetch_session_meta(cookie: &str) -> Result<SessionMeta, ClientError> {
-    let (code, html) = curl_request("https://gemini.google.com/app", cookie, None, None, &[], 20)?;
+    let (code, html) = curl_request("https://gemini.google.com/app", cookie, None, None, &[], 20, None, false)?;
     parse_session_meta_from_html(code, &html, !cookie.is_empty())
 }
 
@@ -233,6 +251,8 @@ pub fn sync_models(cookie: &str) -> Result<(SessionMeta, Vec<ModelInfo>), Client
         Some("application/x-www-form-urlencoded;charset=UTF-8"),
         &extra_headers,
         20,
+        None,
+        false,
     )?;
     let models = parse_models_from_batchexecute(&resp);
     Ok((meta, models))
@@ -360,7 +380,9 @@ pub fn send_chat(
 ) -> Result<ChatReply, ClientError> {
     let first = send_chat_once(cookie, message, model_id, conv_id, req_id, resp_id, context_prefix);
     match first {
-        Err(ClientError::Network(ref m)) if !model_id.is_empty() && m.contains("timed out") => {
+        Err(ClientError::Network(ref m))
+            if !model_id.is_empty() && (m.contains("timed out") || m.contains("too slow")) =>
+        {
             send_chat_once(cookie, message, "", conv_id, req_id, resp_id, context_prefix)
         }
         other => other,
@@ -416,9 +438,64 @@ fn send_chat_once(
         Some(&body),
         Some("application/x-www-form-urlencoded;charset=UTF-8"),
         &extra_headers,
-        35,
+        120,
+        Some(30),
+        true,
     )?;
     parse_stream_reply(&resp, conv_id, req_id, resp_id)
+}
+
+pub fn clean_reply_text(raw: &str) -> String {
+    // Strip internal [cite: ...] tags without disturbing normal markdown links.
+    let mut no_cite = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(idx) = rest.find("[cite:") {
+        no_cite.push_str(&rest[..idx]);
+        let after = &rest[idx..];
+        if let Some(end) = after.find(']') {
+            rest = &after[end + 1..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    no_cite.push_str(rest);
+
+    // Strip internal googleusercontent.com/lmdx_content/... URLs.
+    let mut cleaned = String::with_capacity(no_cite.len());
+    let mut cur = no_cite.as_str();
+    loop {
+        let next_http = cur.find("http://googleusercontent.com/lmdx_content/");
+        let next_https = cur.find("https://googleusercontent.com/lmdx_content/");
+        let pos = match (next_http, next_https) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        match pos {
+            Some(idx) => {
+                cleaned.push_str(&cur[..idx]);
+                let after = &cur[idx..];
+                let end = after
+                    .find(|c: char| c.is_whitespace() || c == '"' || c == ')')
+                    .unwrap_or(after.len());
+                cur = &after[end..];
+            }
+            None => {
+                cleaned.push_str(cur);
+                break;
+            }
+        }
+    }
+
+    cleaned
+        .lines()
+        .map(|l| l.trim_end())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 fn parse_stream_reply(
@@ -492,13 +569,14 @@ fn parse_stream_reply(
         }
     }
 
-    if best_text.is_empty() {
+    let cleaned = clean_reply_text(&best_text);
+    if cleaned.is_empty() {
         return Err(ClientError::Parse(
             "could not extract reply text from Gemini response".to_string(),
         ));
     }
     Ok(ChatReply {
-        text: best_text,
+        text: cleaned,
         conversation_id: conv_id,
         request_id: req_id,
         response_id: resp_id,

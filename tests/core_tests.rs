@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::PathBuf;
 use zragy::gemini_client::{
-    build_model_header, extract_email_from_html, is_valid_mode_id, parse_models_from_batchexecute,
-    parse_session_meta_from_html, pick_model,
+    build_model_header, clean_reply_text, extract_email_from_html, is_valid_mode_id,
+    parse_models_from_batchexecute, parse_session_meta_from_html, pick_model,
 };
 use zragy::hook_logic::handle_pre_invocation;
 use zragy::json::parse_json;
@@ -318,4 +318,120 @@ fn test_hyphen_status_and_reset_commands() {
     assert!(rst_out.contains("ZRagy reset"));
     assert!(rst_out.contains("terminate"));
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_default_relay_ignores_subagents_and_old_chats_and_respects_off() {
+    let dir = temp_dir("default-relay-guards");
+    let cfg = Config {
+        default_model: "auto-best".to_string(),
+        default_relay: true,
+        active_account_id: String::new(),
+    };
+    save_config(&dir, &cfg).expect("save cfg");
+
+    // Subagent must never be hijacked.
+    let sub_out = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"sub1","parentConversationId":"parent1","invocationNum":0,"lastUserInput":"halo"}"#,
+    );
+    assert_eq!(sub_out, "{}");
+
+    // Empty lastUserInput must return {}.
+    let empty_out = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"empty1","invocationNum":0,"lastUserInput":"   "}"#,
+    );
+    assert_eq!(empty_out, "{}");
+
+    // Existing long chat must not be auto-hijacked.
+    let old_out = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"old1","invocationNum":0,"initialNumSteps":50,"lastUserInput":"cek bug"}"#,
+    );
+    assert_eq!(old_out, "{}");
+
+    // Brand new chat auto-enables.
+    let new_out = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"new1","invocationNum":0,"initialNumSteps":1,"lastUserInput":"halo"}"#,
+    );
+    assert!(new_out.contains("zragy_relay_chat"));
+    assert!(load_relay(&dir, "new1", "auto-best").relay_enabled);
+
+    // /zragy-off sets explicit_off and stays OFF even with default_relay=true.
+    let off_out = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"new1","invocationNum":0,"initialNumSteps":2,"lastUserInput":"/zragy-off"}"#,
+    );
+    assert!(off_out.contains("terminate"));
+    let st_off = load_relay(&dir, "new1", "auto-best");
+    assert!(!st_off.relay_enabled);
+    assert!(st_off.explicit_off);
+
+    let after_off = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"new1","invocationNum":0,"initialNumSteps":3,"lastUserInput":"lanjut lokal"}"#,
+    );
+    assert_eq!(after_off, "{}");
+    assert!(!load_relay(&dir, "new1", "auto-best").relay_enabled);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_hook_skips_non_user_wakeup_transcript() {
+    let dir = temp_dir("wakeup-transcript");
+    let tpath = dir.join("transcript.jsonl");
+    fs::write(
+        &tpath,
+        "{\"step_index\":0,\"type\":\"USER_INPUT\",\"content\":\"halo\"}\n{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"content\":\"proses\"}\n",
+    )
+    .expect("write transcript");
+    let tpath_str = tpath.to_string_lossy().replace('\\', "\\\\");
+
+    let cfg = Config {
+        default_model: "auto-best".to_string(),
+        default_relay: true,
+        active_account_id: String::new(),
+    };
+    save_config(&dir, &cfg).expect("save cfg");
+
+    let input_skip = format!(
+        r#"{{"conversationId":"wake1","invocationNum":0,"initialNumSteps":1,"lastUserInput":"halo","transcriptPath":"{}"}}"#,
+        tpath_str
+    );
+    assert_eq!(handle_pre_invocation(&dir, &input_skip), "{}");
+
+    // Append a new USER_INPUT line -> should now trigger relay instruction.
+    let mut existing = fs::read_to_string(&tpath).expect("read");
+    existing.push_str("{\"step_index\":2,\"type\":\"USER_INPUT\",\"content\":\"lanjut\"}\n");
+    fs::write(&tpath, existing).expect("append transcript");
+    let out = handle_pre_invocation(&dir, &input_skip);
+    assert!(out.contains("zragy_relay_chat"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_mcp_accepts_prompt_alias() {
+    let dir = temp_dir("mcp-prompt-alias");
+    let resp = handle_rpc_line(
+        &dir,
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"zragy_relay_chat","arguments":{"session_key":"s1","prompt":"halo"}}}"#,
+    )
+    .expect("resp");
+    assert!(!resp.contains("message is required"));
+    assert!(resp.contains("No Gemini Web accounts connected"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_clean_reply_text_strips_internal_artifacts() {
+    let raw = "Halo [cite: p13n-ltm] dunia!\nLihat [dokumentasi](https://example.com) ini.\n\nhttp://googleusercontent.com/lmdx_content/ABC123xyz\n   ";
+    let cleaned = clean_reply_text(raw);
+    assert!(!cleaned.contains("[cite:"));
+    assert!(!cleaned.contains("lmdx_content"));
+    assert!(cleaned.contains("[dokumentasi](https://example.com)"));
+    assert!(cleaned.starts_with("Halo  dunia!") || cleaned.starts_with("Halo dunia!"));
 }
