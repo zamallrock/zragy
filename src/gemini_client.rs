@@ -53,6 +53,7 @@ fn curl_request(
     cookie: &str,
     post_body: Option<&str>,
     content_type: Option<&str>,
+    extra_headers: &[(&str, String)],
     timeout_secs: u64,
 ) -> Result<(u16, String), ClientError> {
     let mut cfg = String::new();
@@ -68,6 +69,13 @@ fn curl_request(
     }
     if let Some(ct) = content_type {
         cfg.push_str(&format!("header = \"Content-Type: {}\"\n", curl_escape_cfg(ct)));
+    }
+    for (k, v) in extra_headers {
+        cfg.push_str(&format!(
+            "header = \"{}: {}\"\n",
+            curl_escape_cfg(k),
+            curl_escape_cfg(v)
+        ));
     }
     if let Some(body) = post_body {
         cfg.push_str(&format!("data-raw = \"{}\"\n", curl_escape_cfg(body)));
@@ -152,7 +160,7 @@ pub fn extract_email_from_html(html: &str) -> Option<String> {
 }
 
 pub fn fetch_session_meta(cookie: &str) -> Result<SessionMeta, ClientError> {
-    let (code, html) = curl_request("https://gemini.google.com/app", cookie, None, None, 20)?;
+    let (code, html) = curl_request("https://gemini.google.com/app", cookie, None, None, &[], 20)?;
     if code == 302 || code == 303 || html.contains("accounts.google.com/ServiceLogin") {
         return Err(ClientError::AuthExpired(
             "redirected to Google login".to_string(),
@@ -213,6 +221,7 @@ pub fn sync_models(cookie: &str) -> Result<(SessionMeta, Vec<ModelInfo>), Client
         cookie,
         Some(&body),
         Some("application/x-www-form-urlencoded;charset=UTF-8"),
+        &[],
         20,
     )?;
     let models = parse_models_from_batchexecute(&resp);
@@ -310,6 +319,21 @@ pub fn pick_model<'a>(models: &'a [ModelInfo], requested: &str) -> Option<&'a Mo
         .or_else(|| models.iter().max_by_key(|m| m.tier))
 }
 
+pub fn is_valid_mode_id(mode_id: &str) -> bool {
+    mode_id.len() == 16 && mode_id.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+pub fn build_model_header(model_id: &str) -> Option<String> {
+    if is_valid_mode_id(model_id) {
+        Some(format!(
+            "[1,null,null,null,\"{}\",null,null,0,[4],null,null,2]",
+            model_id
+        ))
+    } else {
+        None
+    }
+}
+
 pub fn send_chat(
     cookie: &str,
     message: &str,
@@ -344,7 +368,10 @@ pub fn send_chat(
             JsonValue::String(resp_id.to_string()).to_json_string()
         },
     );
-    let _ = model_id;
+    let mut extra_headers: Vec<(&str, String)> = Vec::new();
+    if let Some(hval) = build_model_header(model_id) {
+        extra_headers.push(("x-goog-ext-525001261-jspb", hval));
+    }
     let f_req = format!("[null,{}]", JsonValue::String(inner).to_json_string());
     let url = format!(
         "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?bl={}&f.sid={}&rt=c",
@@ -361,6 +388,7 @@ pub fn send_chat(
         cookie,
         Some(&body),
         Some("application/x-www-form-urlencoded;charset=UTF-8"),
+        &extra_headers,
         90,
     )?;
     parse_stream_reply(&resp, conv_id, req_id, resp_id)

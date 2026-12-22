@@ -1,12 +1,16 @@
 use std::fs;
 use std::path::PathBuf;
-use zragy::gemini_client::{extract_email_from_html, parse_models_from_batchexecute, pick_model};
+use zragy::gemini_client::{
+    build_model_header, extract_email_from_html, is_valid_mode_id, parse_models_from_batchexecute,
+    pick_model,
+};
 use zragy::hook_logic::handle_pre_invocation;
 use zragy::json::parse_json;
 use zragy::mcp::handle_rpc_line;
 use zragy::storage::{
-    account_id_from_email, current_day_key, load_accounts, load_relay, mark_rate_limited_429,
-    now_ms, parse_netscape_cookies_txt, pick_ready_account, save_account, Account,
+    account_id_from_email, current_day_key, load_accounts, load_config, load_relay,
+    mark_rate_limited_429, now_ms, parse_netscape_cookies_txt, pick_ready_account, save_account,
+    save_config, save_relay, write_atomic_0600, Account, Config,
 };
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -166,4 +170,109 @@ fn test_model_parser_and_email_extract() {
 
     let html = r#"<script>window.x={"oPEP7c":"tester@gmail.com"};</script>"#;
     assert_eq!(extract_email_from_html(html).as_deref(), Some("tester@gmail.com"));
+}
+
+#[test]
+fn test_default_relay_auto_enable() {
+    let dir = temp_dir("default-relay");
+    let cfg = Config {
+        default_model: "auto-best".to_string(),
+        default_relay: true,
+        active_account_id: String::new(),
+    };
+    save_config(&dir, &cfg).expect("save cfg");
+    let out = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"brandnew","invocationNum":0,"lastUserInput":"jelaskan konsep async"}"#,
+    );
+    assert!(out.contains("zragy_relay_chat"));
+    assert!(load_relay(&dir, "brandnew", "auto-best").relay_enabled);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_dirty_since_off_resume_triggers_local_context() {
+    let dir = temp_dir("dirty-resume");
+    let mut st = load_relay(&dir, "c1", "auto-best");
+    st.relay_enabled = true;
+    st.prior_synced = true;
+    st.gemini_conversation_id = "c_abc123".to_string();
+    save_relay(&dir, &st).expect("save relay");
+
+    let out_off = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"c1","invocationNum":0,"lastUserInput":"/zragy-off"}"#,
+    );
+    assert!(out_off.contains("terminate"));
+    let st_off = load_relay(&dir, "c1", "auto-best");
+    assert!(!st_off.relay_enabled);
+    assert!(st_off.dirty_since_off);
+    assert_eq!(st_off.gemini_conversation_id, "c_abc123");
+
+    let out_resume = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"c1","invocationNum":0,"lastUserInput":"/zragy lanjut review"}"#,
+    );
+    assert!(out_resume.contains("local_context"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_symlink_overwrite_refused() {
+    #[cfg(unix)]
+    {
+        let dir = temp_dir("symlink");
+        let target = dir.join("victim.txt");
+        fs::write(&target, "keep").expect("write victim");
+        let link = dir.join("link.json");
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+        let res = write_atomic_0600(&link, "overwrite");
+        assert!(res.is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn test_mcp_account_use_and_remove() {
+    let dir = temp_dir("mcp-acc");
+    let a1 = Account {
+        id: account_id_from_email("a1@gmail.com"),
+        email: "a1@gmail.com".to_string(),
+        cookie: "SID=1".to_string(),
+        available_models: Vec::new(),
+        active_mode_id: String::new(),
+        cooldown_until_ms: 0,
+        requests_today: 0,
+        chars_sent_today: 0,
+        chars_recv_today: 0,
+        day_key: current_day_key(),
+    };
+    save_account(&dir, &a1).expect("save a1");
+    let r_use = handle_rpc_line(
+        &dir,
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"zragy_account","arguments":{"action":"use","id_or_email":"a1@gmail.com"}}}"#,
+    )
+    .expect("use resp");
+    assert!(r_use.contains("a1@gmail.com"));
+    assert_eq!(load_config(&dir).active_account_id, a1.id);
+
+    let r_rm = handle_rpc_line(
+        &dir,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zragy_account","arguments":{"action":"remove","id_or_email":"a1@gmail.com"}}}"#,
+    )
+    .expect("rm resp");
+    assert!(r_rm.contains("Removed account"));
+    assert!(load_accounts(&dir).is_empty());
+    assert!(load_config(&dir).active_account_id.is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_model_header_validation() {
+    assert!(is_valid_mode_id("0123456789abcdef"));
+    assert!(!is_valid_mode_id("not-hex"));
+    let hdr = build_model_header("0123456789abcdef").expect("header");
+    assert!(hdr.contains("\"0123456789abcdef\""));
+    assert!(build_model_header("bad").is_none());
 }

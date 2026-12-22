@@ -1,6 +1,6 @@
 // Clean-room JSON-RPC 2.0 MCP stdio server for ZRagy (zero external crates).
 
-use crate::gemini_client::{pick_model, send_chat, ClientError};
+use crate::gemini_client::{pick_model, send_chat, sync_models, ClientError};
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
     load_accounts, load_config, load_relay, mark_rate_limited_429, now_ms, pick_ready_account,
@@ -217,6 +217,48 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                     Ok(_) => text_result(&format!("Default model set to {}", model), false),
                     Err(e) => text_result(&e, true),
                 };
+            }
+            if action == "sync" {
+                let mut accounts = load_accounts(base);
+                if accounts.is_empty() {
+                    return text_result("No accounts connected to sync.", true);
+                }
+                let mut synced = 0usize;
+                let mut results = Vec::new();
+                for acc in accounts.iter_mut() {
+                    match sync_models(&acc.cookie) {
+                        Ok((meta, models)) => {
+                            if acc.email.is_empty() && !meta.email.is_empty() {
+                                acc.email = meta.email;
+                            }
+                            if !models.is_empty() {
+                                acc.available_models = models;
+                            }
+                            let _ = crate::storage::save_account(base, acc);
+                            results.push(obj(vec![
+                                ("id", JsonValue::String(acc.id.clone())),
+                                ("email", JsonValue::String(acc.email.clone())),
+                                ("ok", JsonValue::Bool(true)),
+                                ("models_count", JsonValue::Number(acc.available_models.len() as f64)),
+                            ]));
+                            synced += 1;
+                        }
+                        Err(e) => {
+                            results.push(obj(vec![
+                                ("id", JsonValue::String(acc.id.clone())),
+                                ("email", JsonValue::String(acc.email.clone())),
+                                ("ok", JsonValue::Bool(false)),
+                                ("error", JsonValue::String(e.to_string())),
+                            ]));
+                        }
+                    }
+                }
+                let res = obj(vec![
+                    ("synced", JsonValue::Number(synced as f64)),
+                    ("total", JsonValue::Number(accounts.len() as f64)),
+                    ("accounts", JsonValue::Array(results)),
+                ]);
+                return text_result(&res.to_json_pretty(), synced == 0);
             }
             let accounts = load_accounts(base);
             let active = pick_ready_account(&accounts, &cfg.active_account_id, now_ms());
