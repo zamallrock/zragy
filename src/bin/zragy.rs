@@ -3,7 +3,9 @@
 use std::env;
 use std::fs;
 use std::process;
-use zragy::gemini_client::{pick_model, send_chat, sync_models};
+use zragy::gemini_client::{
+    list_remote_chats, pick_model, read_remote_chat, send_chat, sync_models,
+};
 use zragy::storage::{
     account_id_from_email, current_day_key, load_accounts, load_config, now_ms,
     parse_netscape_cookies_txt, pick_ready_account, record_usage, remove_account, save_account,
@@ -12,12 +14,13 @@ use zragy::storage::{
 
 fn usage() {
     eprintln!(
-        "zragy 1.0.0-zr (Pure Rust)\n\
+        "zragy 1.1.0-zr (Pure Rust)\n\
          Usage:\n\
            zragy version\n\
            zragy status\n\
            zragy sync\n\
-           zragy chat <prompt>\n\
+           zragy chat [--file <path>]... <prompt>\n\
+           zragy history [list|read <c_xxx>]\n\
            zragy config set default-relay <true|false>\n\
            zragy config set default-model <model>\n\
            zragy account list\n\
@@ -37,7 +40,7 @@ fn main() {
 
     match args[0].as_str() {
         "version" | "--version" | "-V" => {
-            println!("zragy 1.0.0-zr");
+            println!("zragy 1.1.0-zr");
         }
         "status" => {
             let cfg = load_config(&base);
@@ -272,7 +275,23 @@ fn main() {
                 usage();
                 process::exit(2);
             }
-            let prompt = args[1..].join(" ");
+            let mut files = Vec::new();
+            let mut prompt_parts = Vec::new();
+            let mut i = 1;
+            while i < args.len() {
+                if args[i] == "--file" && i + 1 < args.len() {
+                    files.push(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    prompt_parts.push(args[i].clone());
+                    i += 1;
+                }
+            }
+            let prompt = prompt_parts.join(" ");
+            if prompt.trim().is_empty() {
+                usage();
+                process::exit(2);
+            }
             let cfg = load_config(&base);
             let mut accounts = load_accounts(&base);
             let now = now_ms();
@@ -296,14 +315,64 @@ fn main() {
             let model_id = pick_model(&accounts[idx].available_models, &cfg.default_model)
                 .map(|m| m.mode_id.clone())
                 .unwrap_or_default();
-            match send_chat(&accounts[idx].cookie, &prompt, &model_id, "", "", "", "") {
+            match send_chat(&accounts[idx].cookie, &prompt, &model_id, "", "", "", "", &files) {
                 Ok(reply) => {
                     let _ = record_usage(&base, &mut accounts[idx], prompt.len(), reply.text.len());
                     println!("{}", reply.text);
+                    for img in &reply.images {
+                        if let Some(ref sp) = img.saved_path {
+                            println!("saved_image: {}", sp);
+                        }
+                    }
                 }
                 Err(e) => {
                     eprintln!("{}", e);
                     process::exit(1);
+                }
+            }
+        }
+        "history" => {
+            let cfg = load_config(&base);
+            let accounts = load_accounts(&base);
+            let active = match pick_ready_account(&accounts, &cfg.active_account_id, now_ms()) {
+                Some(a) => a,
+                None => {
+                    eprintln!("No ready Gemini Web account available.");
+                    process::exit(1);
+                }
+            };
+            let sub = args.get(1).map(|s| s.as_str()).unwrap_or("list");
+            match sub {
+                "list" => match list_remote_chats(&active.cookie, 15) {
+                    Ok(items) => {
+                        for c in items {
+                            println!("{} | {}", c.conversation_id, c.title);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("{}", e);
+                        process::exit(1);
+                    }
+                },
+                "read" => {
+                    let cid = match args.get(2) {
+                        Some(c) => c,
+                        None => {
+                            usage();
+                            process::exit(2);
+                        }
+                    };
+                    match read_remote_chat(&active.cookie, cid) {
+                        Ok(txt) => println!("{}", txt),
+                        Err(e) => {
+                            eprintln!("{}", e);
+                            process::exit(1);
+                        }
+                    }
+                }
+                _ => {
+                    usage();
+                    process::exit(2);
                 }
             }
         }

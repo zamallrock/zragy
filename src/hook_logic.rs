@@ -33,16 +33,16 @@ fn hook_result(steps: Vec<JsonValue>, terminate: bool) -> String {
 fn looks_like_local_exec(prompt: &str) -> bool {
     let lower = prompt.to_ascii_lowercase();
     let triggers = [
-        "edit ",
-        "ubah ",
-        "build",
+        "edit file",
+        "ubah file",
+        "build apk",
         "compile",
         "cargo ",
         "git ",
-        "test ",
-        "perbaiki file",
         "hapus file",
         "jalankan ",
+        "perbaiki file",
+        "run test",
     ];
     triggers.iter().any(|t| lower.contains(t))
 }
@@ -245,7 +245,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             )
         } else {
             format!(
-                "ZRagy aktif (model `{}`). Delegasikan pesan user ke subagent ringan `flash_lite` untuk memanggil MCP `zragy_relay_chat` dengan `session_key=\"{}\"`, `message=\"<pesan user>\"`, `model=\"{}\"`. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.{}",
+                "ZRagy aktif (model `{}`). Saat mode ZRagy aktif, SEMUA fitur Gemini (chat, buat gambar/logo, analisis foto/screenshot/PDF/file, cari info web, riset, nulis, kode) WAJIB diteruskan ke subagent `flash_lite` -> MCP `zragy_relay_chat` (`session_key=\"{}\"`, `message=\"<pesan user>\"`, `model=\"{}\"`). Jika user melampirkan gambar/file di chat, teruskan path-nya di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal atau `search_web` lokal saat ZRagy aktif. Jika `zragy_relay_chat` mengembalikan gambar lokal, tampilkan link file gambarnya ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.{}",
                 requested_model, state.session_key, requested_model, sync_hint
             )
         };
@@ -281,7 +281,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             ""
         };
         let instr = format!(
-            "Mode ZRagy aktif (model `{}`). Delegasikan pesan user ke subagent `flash_lite` -> MCP `zragy_relay_chat` (`session_key=\"{}\"`, `message=\"<pesan user>\"`, `model=\"{}\"`). Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.{}",
+            "Mode ZRagy aktif (model `{}`). Saat mode ZRagy aktif, SEMUA fitur Gemini (chat, buat gambar/logo, analisis foto/screenshot/PDF/file, cari info web, riset, nulis, kode) WAJIB diteruskan ke subagent `flash_lite` -> MCP `zragy_relay_chat` (`session_key=\"{}\"`, `message=\"<pesan user>\"`, `model=\"{}\"`). Jika user melampirkan gambar/file di chat, teruskan path-nya di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal atau `search_web` lokal saat ZRagy aktif. Jika `zragy_relay_chat` mengembalikan gambar lokal, tampilkan link file gambarnya ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.{}",
             state.model, state.session_key, state.model, sync_hint
         );
         return hook_result(vec![system_step(&instr, None)], false);

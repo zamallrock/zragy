@@ -1,6 +1,8 @@
 // Clean-room JSON-RPC 2.0 MCP stdio server for ZRagy (zero external crates).
 
-use crate::gemini_client::{pick_model, send_chat, sync_models, ClientError};
+use crate::gemini_client::{
+    list_remote_chats, pick_model, read_remote_chat, send_chat, sync_models, ClientError,
+};
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
     load_accounts, load_config, load_relay, mark_rate_limited_429, now_ms, pick_ready_account,
@@ -40,11 +42,24 @@ fn list_tools_result() -> JsonValue {
         JsonValue::Array(vec![
             tool_def(
                 "zragy_relay_chat",
-                "Relay a prompt to the bound Gemini Web conversation (1-to-1 with Antigravity conversationId), with optional prior_context/local_context sync and automatic 429 failover.",
+                "Relay a prompt (text, image generation, web search, or multimodal Vision/file analysis) to the bound Gemini Web conversation (1-to-1 with Antigravity conversationId), with optional prior_context/local_context sync and automatic 429 failover.",
                 obj(vec![
                     ("session_key", obj(vec![("type", JsonValue::String("string".to_string()))])),
                     ("message", obj(vec![("type", JsonValue::String("string".to_string()))])),
                     ("model", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    (
+                        "files",
+                        obj(vec![
+                            ("type", JsonValue::String("array".to_string())),
+                            ("items", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                            (
+                                "description",
+                                JsonValue::String(
+                                    "Optional local file or image paths (PNG, JPG, PDF, code, text) to upload to Gemini Web for Vision/document analysis.".to_string(),
+                                ),
+                            ),
+                        ]),
+                    ),
                     ("prior_context", obj(vec![("type", JsonValue::String("string".to_string()))])),
                     ("local_context", obj(vec![("type", JsonValue::String("string".to_string()))])),
                 ]),
@@ -79,10 +94,17 @@ fn list_tools_result() -> JsonValue {
             ),
             tool_def(
                 "zragy_task_start",
-                "Start a standalone Gemini Web query without toggling the active chat relay.",
+                "Start a standalone Gemini Web query (supports images/files) without toggling the active chat relay.",
                 obj(vec![
                     ("message", obj(vec![("type", JsonValue::String("string".to_string()))])),
                     ("model", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    (
+                        "files",
+                        obj(vec![
+                            ("type", JsonValue::String("array".to_string())),
+                            ("items", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                        ]),
+                    ),
                 ]),
                 vec!["message"],
             ),
@@ -94,6 +116,17 @@ fn list_tools_result() -> JsonValue {
                     obj(vec![("type", JsonValue::String("string".to_string()))]),
                 )]),
                 vec!["session_key"],
+            ),
+            tool_def(
+                "zragy_history",
+                "List recent Gemini Web conversations, read a conversation by c_xxx ID, or bind the current Antigravity session to an existing Gemini Web conversation.",
+                obj(vec![
+                    ("action", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    ("conversation_id", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    ("session_key", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    ("limit", obj(vec![("type", JsonValue::String("number".to_string()))])),
+                ]),
+                vec![],
             ),
         ]),
     )])
@@ -324,6 +357,21 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 );
             }
 
+            let mut files: Vec<String> = Vec::new();
+            if let Some(arr) = args.get("files").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        if !s.trim().is_empty() {
+                            files.push(s.trim().to_string());
+                        }
+                    }
+                }
+            } else if let Some(s) = args.get("file").and_then(|v| v.as_str()) {
+                if !s.trim().is_empty() {
+                    files.push(s.trim().to_string());
+                }
+            }
+
             let mut last_err = String::from("no ready account available");
             for _ in 0..accounts.len() {
                 let now = now_ms();
@@ -356,6 +404,7 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                     use_req,
                     use_resp,
                     context_prefix,
+                    &files,
                 );
                 if matches!(res, Err(ClientError::Parse(_))) && !use_conv.is_empty() {
                     res = send_chat(
@@ -366,6 +415,7 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                         "",
                         "",
                         context_prefix,
+                        &files,
                     );
                 }
                 match res {
@@ -379,7 +429,28 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                         relay.prior_synced = true;
                         relay.dirty_since_off = false;
                         let _ = save_relay(base, &relay);
-                        return text_result(&reply.text, false);
+                        let mut out_text = reply.text;
+                        if !reply.images.is_empty() {
+                            out_text.push_str("\n\n### Gambar Dihasilkan (Gemini Web)");
+                            for img in &reply.images {
+                                if let Some(ref sp) = img.saved_path {
+                                    let bname = Path::new(sp)
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("image");
+                                    out_text.push_str(&format!(
+                                        "\n- [{}](file://{}) (`{}`)",
+                                        bname, sp, sp
+                                    ));
+                                } else {
+                                    out_text.push_str(&format!(
+                                        "\n- {} (gagal unduh otomatis): {}",
+                                        img.alt, img.url
+                                    ));
+                                }
+                            }
+                        }
+                        return text_result(&out_text, false);
                     }
                     Err(ClientError::RateLimited429(msg)) => {
                         let _ = mark_rate_limited_429(base, &mut accounts[idx], COOLDOWN_429_MS);
@@ -392,6 +463,79 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 }
             }
             text_result(&last_err, true)
+        }
+        "zragy_history" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list");
+            let cfg = load_config(base);
+            let accounts = load_accounts(base);
+            let active = match pick_ready_account(&accounts, &cfg.active_account_id, now_ms()) {
+                Some(a) => a,
+                None => return text_result("No Gemini Web account connected.", true),
+            };
+            match action {
+                "list" => {
+                    let limit = args
+                        .get("limit")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(15) as usize;
+                    match list_remote_chats(&active.cookie, limit) {
+                        Ok(items) => {
+                            let arr = items
+                                .into_iter()
+                                .map(|c| {
+                                    obj(vec![
+                                        ("conversation_id", JsonValue::String(c.conversation_id)),
+                                        ("title", JsonValue::String(c.title)),
+                                    ])
+                                })
+                                .collect();
+                            text_result(&JsonValue::Array(arr).to_json_pretty(), false)
+                        }
+                        Err(e) => text_result(&e.to_string(), true),
+                    }
+                }
+                "read" => {
+                    let cid = args
+                        .get("conversation_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    match read_remote_chat(&active.cookie, cid) {
+                        Ok(txt) => text_result(&txt, false),
+                        Err(e) => text_result(&e.to_string(), true),
+                    }
+                }
+                "bind" => {
+                    let cid = args
+                        .get("conversation_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let sk = args
+                        .get("session_key")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("default");
+                    if !cid.starts_with("c_") {
+                        return text_result("conversation_id must start with c_", true);
+                    }
+                    let mut relay = load_relay(base, sk, &cfg.default_model);
+                    relay.relay_enabled = true;
+                    relay.explicit_off = false;
+                    relay.account_email = active.email.clone();
+                    relay.gemini_conversation_id = cid.to_string();
+                    relay.parent_request_id.clear();
+                    relay.parent_response_id.clear();
+                    relay.prior_synced = true;
+                    relay.dirty_since_off = false;
+                    match save_relay(base, &relay) {
+                        Ok(_) => text_result(&format!("Bound session {} to {}", sk, cid), false),
+                        Err(e) => text_result(&e, true),
+                    }
+                }
+                _ => text_result(&format!("Unknown action: {}", action), true),
+            }
         }
         "zragy_task_status" => {
             let session_key = args
@@ -453,7 +597,7 @@ pub fn handle_rpc_line(base: &Path, line: &str) -> Option<String> {
                 "serverInfo",
                 obj(vec![
                     ("name", JsonValue::String("zragy".to_string())),
-                    ("version", JsonValue::String("1.0.0-zr".to_string())),
+                    ("version", JsonValue::String("1.1.0-zr".to_string())),
                 ]),
             ),
         ]),

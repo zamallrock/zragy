@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::PathBuf;
 use zragy::gemini_client::{
-    build_model_header, clean_reply_text, extract_email_from_html, is_valid_mode_id,
+    build_model_header, clean_reply_text, detect_image_ext, extract_email_from_html,
+    extract_minimal_media_cookie, guess_mime_type, is_valid_mode_id,
     parse_models_from_batchexecute, parse_session_meta_from_html, pick_model,
 };
 use zragy::hook_logic::handle_pre_invocation;
@@ -107,7 +108,7 @@ fn test_pre_invocation_debouncing_and_commands() {
     // local-exec intent while ON warns user
     let out_warn = handle_pre_invocation(
         &dir,
-        r#"{"conversationId":"conv1","invocationNum":0,"lastUserInput":"edit main.rs lalu build"}"#,
+        r#"{"conversationId":"conv1","invocationNum":0,"lastUserInput":"edit file main.rs lalu build apk"}"#,
     );
     assert!(out_warn.contains("/zragy-off"));
 
@@ -150,7 +151,7 @@ fn test_mcp_initialize_and_tools_list() {
         .and_then(|r| r.get("tools"))
         .and_then(|t| t.as_array())
         .expect("tools array");
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 7);
 
     let notif = handle_rpc_line(
         &dir,
@@ -434,4 +435,60 @@ fn test_clean_reply_text_strips_internal_artifacts() {
     assert!(!cleaned.contains("lmdx_content"));
     assert!(cleaned.contains("[dokumentasi](https://example.com)"));
     assert!(cleaned.starts_with("Halo  dunia!") || cleaned.starts_with("Halo dunia!"));
+}
+
+#[test]
+fn test_minimal_media_cookie_and_magic_detection() {
+    let full = "NID=abc; COMPASS=xyz; OSID=secret; __Secure-1PSID=psid1; __Secure-1PSIDCC=cc1; __Secure-1PSIDTS=ts1; SID=sid0";
+    let min = extract_minimal_media_cookie(full);
+    assert!(min.contains("__Secure-1PSID=psid1"));
+    assert!(min.contains("__Secure-1PSIDCC=cc1"));
+    assert!(min.contains("__Secure-1PSIDTS=ts1"));
+    assert!(!min.contains("COMPASS="));
+    assert!(!min.contains("OSID="));
+    assert!(!min.contains("NID="));
+    assert!(!min.contains("SID=sid0"));
+
+    assert_eq!(detect_image_ext(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpg"));
+    assert_eq!(detect_image_ext(b"\x89PNG\r\n\x1a\nxxxx"), Some("png"));
+    assert_eq!(detect_image_ext(b"RIFF\x00\x00\x00\x00WEBP"), Some("webp"));
+    assert_eq!(detect_image_ext(b"GIF89a"), Some("gif"));
+    assert_eq!(detect_image_ext(b"<!DOCTYPE html>"), None);
+}
+
+#[test]
+fn test_clean_reply_strips_image_generation_placeholder() {
+    let raw = "\n\nhttp://googleusercontent.com/image_generation_content/0_1170\n\n\n\nhttp://googleusercontent.com/lmdx_content/343399\n";
+    let cleaned = clean_reply_text(raw);
+    assert!(cleaned.is_empty());
+}
+
+#[test]
+fn test_guess_mime_type() {
+    assert_eq!(guess_mime_type("/tmp/a.png"), "image/png");
+    assert_eq!(guess_mime_type("/tmp/b.JPG"), "image/jpeg");
+    assert_eq!(guess_mime_type("/tmp/c.pdf"), "application/pdf");
+    assert_eq!(guess_mime_type("/tmp/main.rs"), "text/rust");
+    assert_eq!(guess_mime_type("/tmp/data.bin"), "application/octet-stream");
+}
+
+#[test]
+fn test_hook_instruction_routes_images_and_files_to_zragy() {
+    let dir = temp_dir("hook-full-gemini");
+    let cfg = Config {
+        default_model: "auto-best".to_string(),
+        default_relay: true,
+        active_account_id: String::new(),
+    };
+    save_config(&dir, &cfg).expect("save cfg");
+    let out = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"img1","invocationNum":0,"initialNumSteps":1,"lastUserInput":"Buatkan gambar logo ZR ungu"}"#,
+    );
+    assert!(out.contains("zragy_relay_chat"));
+    assert!(out.contains("files"));
+    assert!(out.contains("image-generator"));
+    assert!(out.contains("search_web"));
+    assert!(!out.contains("/zragy-off` agar model Antigravity lokal"));
+    let _ = fs::remove_dir_all(&dir);
 }

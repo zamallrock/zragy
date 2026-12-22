@@ -107,6 +107,23 @@ pub fn zragy_home() -> PathBuf {
     PathBuf::from(home).join(".config").join("zragy")
 }
 
+pub fn media_output_dir() -> PathBuf {
+    if let Ok(custom) = env::var("ZRAGY_MEDIA_DIR") {
+        let t = custom.trim();
+        if !t.is_empty() {
+            return PathBuf::from(t);
+        }
+    }
+    let android_pics = Path::new("/storage/emulated/0/Pictures");
+    if android_pics.exists() {
+        return android_pics.join("ZRagy");
+    }
+    let home = env::var("HOME")
+        .or_else(|_| env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(home).join("Pictures").join("ZRagy")
+}
+
 pub fn ensure_dir_0700(dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("create_dir_all {:?}: {}", dir, e))?;
     #[cfg(unix)]

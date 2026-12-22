@@ -1,6 +1,6 @@
 ---
 name: zragy
-description: Route research, planning, and second-opinion review to Gemini Web quota with 1-to-1 conversation binding and automatic multi-account 429 failover.
+description: Route chat, image generation, multimodal Vision/file analysis, web search, and history to Gemini Web quota with 1-to-1 conversation binding and automatic multi-account 429 failover.
 ---
 
 # ZRagy Commands
@@ -11,4 +11,4 @@ description: Route research, planning, and second-opinion review to Gemini Web q
 - `/zragy status` — Show ON/OFF status, active account email, model, local daily request count, and binding state.
 - `/zragy reset` — Clear the bound Gemini Web conversation ID and start fresh in this chat.
 
-When relay mode is enabled, delegate the user prompt to a lightweight `flash_lite` subagent calling MCP `zragy_relay_chat` with `session_key`, `message`, `model`, and optional `prior_context` (first turn only) or `local_context` (delta after `/zragy-off` resume).
+When relay mode is enabled, delegate ALL normal Gemini features (chat, image/logo generation, photo/PDF/file analysis, web search, research, coding drafts) to a lightweight `flash_lite` subagent calling MCP `zragy_relay_chat` with `session_key`, `message`, `model`, optional `files: ["<path>"]` for Vision/document uploads, and optional `prior_context` (first turn only) or `local_context` (delta after `/zragy-off` resume). Do NOT use local `image-generator` or local `search_web` while ZRagy is active. Use MCP `zragy_history` (`list`, `read`, `bind`) to browse or attach existing Gemini Web app conversations.
