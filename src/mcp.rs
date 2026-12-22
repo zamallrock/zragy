@@ -1,0 +1,453 @@
+// Clean-room JSON-RPC 2.0 MCP stdio server for ZRagy (zero external crates).
+
+use crate::gemini_client::{pick_model, send_chat, ClientError};
+use crate::json::{obj, parse_json, JsonValue};
+use crate::storage::{
+    load_accounts, load_config, load_relay, mark_rate_limited_429, now_ms, pick_ready_account,
+    record_usage, remove_account, save_config, save_relay, zragy_home,
+};
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+
+const COOLDOWN_429_MS: u64 = 5 * 60 * 1000;
+
+fn tool_def(name: &str, description: &str, properties: JsonValue, required: Vec<&str>) -> JsonValue {
+    obj(vec![
+        ("name", JsonValue::String(name.to_string())),
+        ("description", JsonValue::String(description.to_string())),
+        (
+            "inputSchema",
+            obj(vec![
+                ("type", JsonValue::String("object".to_string())),
+                ("properties", properties),
+                (
+                    "required",
+                    JsonValue::Array(
+                        required
+                            .into_iter()
+                            .map(|r| JsonValue::String(r.to_string()))
+                            .collect(),
+                    ),
+                ),
+            ]),
+        ),
+    ])
+}
+
+fn list_tools_result() -> JsonValue {
+    obj(vec![(
+        "tools",
+        JsonValue::Array(vec![
+            tool_def(
+                "zragy_relay_chat",
+                "Relay a prompt to the bound Gemini Web conversation (1-to-1 with Antigravity conversationId), with optional prior_context/local_context sync and automatic 429 failover.",
+                obj(vec![
+                    ("session_key", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    ("message", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    ("model", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    ("prior_context", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    ("local_context", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                ]),
+                vec!["session_key", "message"],
+            ),
+            tool_def(
+                "zragy_model",
+                "List available Gemini Web models from synced account metadata or set the default model.",
+                obj(vec![
+                    ("action", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    ("model", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                ]),
+                vec![],
+            ),
+            tool_def(
+                "zragy_account",
+                "List, switch, or remove connected Gemini Web accounts.",
+                obj(vec![
+                    ("action", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    ("id_or_email", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                ]),
+                vec![],
+            ),
+            tool_def(
+                "zragy_status",
+                "Show current ZRagy relay status, active account email, model, and local daily request counter.",
+                obj(vec![(
+                    "session_key",
+                    obj(vec![("type", JsonValue::String("string".to_string()))]),
+                )]),
+                vec![],
+            ),
+            tool_def(
+                "zragy_task_start",
+                "Start a standalone Gemini Web query without toggling the active chat relay.",
+                obj(vec![
+                    ("message", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    ("model", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                ]),
+                vec!["message"],
+            ),
+            tool_def(
+                "zragy_task_status",
+                "Check status of a standalone ZRagy session key.",
+                obj(vec![(
+                    "session_key",
+                    obj(vec![("type", JsonValue::String("string".to_string()))]),
+                )]),
+                vec!["session_key"],
+            ),
+        ]),
+    )])
+}
+
+fn text_result(text: &str, is_error: bool) -> JsonValue {
+    obj(vec![
+        (
+            "content",
+            JsonValue::Array(vec![obj(vec![
+                ("type", JsonValue::String("text".to_string())),
+                ("text", JsonValue::String(text.to_string())),
+            ])]),
+        ),
+        ("isError", JsonValue::Bool(is_error)),
+    ])
+}
+
+fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
+    match name {
+        "zragy_status" => {
+            let session_key = args
+                .get("session_key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("default");
+            let cfg = load_config(base);
+            let relay = load_relay(base, session_key, &cfg.default_model);
+            let accounts = load_accounts(base);
+            let now = now_ms();
+            let active = pick_ready_account(&accounts, &cfg.active_account_id, now);
+            let summary = obj(vec![
+                ("relay_enabled", JsonValue::Bool(relay.relay_enabled)),
+                ("model", JsonValue::String(relay.model)),
+                ("gemini_conversation_id", JsonValue::String(relay.gemini_conversation_id)),
+                ("dirty_since_off", JsonValue::Bool(relay.dirty_since_off)),
+                ("accounts_total", JsonValue::Number(accounts.len() as f64)),
+                (
+                    "active_email",
+                    JsonValue::String(active.map(|a| a.email.clone()).unwrap_or_default()),
+                ),
+                (
+                    "requests_today",
+                    JsonValue::Number(active.map(|a| a.requests_today as f64).unwrap_or(0.0)),
+                ),
+            ]);
+            text_result(&summary.to_json_pretty(), false)
+        }
+        "zragy_account" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list");
+            let mut cfg = load_config(base);
+            let accounts = load_accounts(base);
+            let now = now_ms();
+            match action {
+                "list" => {
+                    let items = accounts
+                        .iter()
+                        .map(|a| {
+                            let status = if a.cooldown_until_ms > now {
+                                "cooldown_429"
+                            } else if a.id == cfg.active_account_id {
+                                "active"
+                            } else {
+                                "ready"
+                            };
+                            obj(vec![
+                                ("id", JsonValue::String(a.id.clone())),
+                                ("email", JsonValue::String(a.email.clone())),
+                                ("status", JsonValue::String(status.to_string())),
+                                ("requests_today", JsonValue::Number(a.requests_today as f64)),
+                                ("models_count", JsonValue::Number(a.available_models.len() as f64)),
+                            ])
+                        })
+                        .collect();
+                    text_result(&JsonValue::Array(items).to_json_pretty(), false)
+                }
+                "use" => {
+                    let target = args
+                        .get("id_or_email")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if let Some(acc) = accounts
+                        .iter()
+                        .find(|a| a.id == target || a.email.eq_ignore_ascii_case(target))
+                    {
+                        cfg.active_account_id = acc.id.clone();
+                        match save_config(base, &cfg) {
+                            Ok(_) => text_result(&format!("Active account set to {}", acc.email), false),
+                            Err(e) => text_result(&e, true),
+                        }
+                    } else {
+                        text_result(&format!("Account not found: {}", target), true)
+                    }
+                }
+                "remove" => {
+                    let target = args
+                        .get("id_or_email")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    match remove_account(base, target) {
+                        Ok(true) => text_result(&format!("Removed account {}", target), false),
+                        Ok(false) => text_result(&format!("Account not found: {}", target), true),
+                        Err(e) => text_result(&e, true),
+                    }
+                }
+                _ => text_result(&format!("Unknown action: {}", action), true),
+            }
+        }
+        "zragy_model" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list");
+            let mut cfg = load_config(base);
+            if action == "set" {
+                let model = args.get("model").and_then(|v| v.as_str()).unwrap_or("auto-best");
+                cfg.default_model = model.to_string();
+                return match save_config(base, &cfg) {
+                    Ok(_) => text_result(&format!("Default model set to {}", model), false),
+                    Err(e) => text_result(&e, true),
+                };
+            }
+            let accounts = load_accounts(base);
+            let active = pick_ready_account(&accounts, &cfg.active_account_id, now_ms());
+            let models = active
+                .map(|a| {
+                    a.available_models
+                        .iter()
+                        .map(|m| {
+                            obj(vec![
+                                ("mode_id", JsonValue::String(m.mode_id.clone())),
+                                ("slug", JsonValue::String(m.slug.clone())),
+                                ("display_name", JsonValue::String(m.display_name.clone())),
+                                ("tier", JsonValue::Number(m.tier as f64)),
+                            ])
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let res = obj(vec![
+                ("default_model", JsonValue::String(cfg.default_model)),
+                ("available_models", JsonValue::Array(models)),
+            ]);
+            text_result(&res.to_json_pretty(), false)
+        }
+        "zragy_relay_chat" | "zragy_task_start" => {
+            let session_key = args
+                .get("session_key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("task-standalone");
+            let message = match args.get("message").and_then(|v| v.as_str()) {
+                Some(m) if !m.trim().is_empty() => m,
+                _ => return text_result("message is required", true),
+            };
+            let cfg = load_config(base);
+            let mut relay = load_relay(base, session_key, &cfg.default_model);
+            let requested_model = args
+                .get("model")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&relay.model)
+                .to_string();
+            let context_prefix = if !relay.prior_synced {
+                args.get("prior_context")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+            } else if relay.dirty_since_off {
+                args.get("local_context")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+            } else {
+                ""
+            };
+
+            let mut accounts = load_accounts(base);
+            if accounts.is_empty() {
+                return text_result(
+                    "No Gemini Web accounts connected. Login via Settings > Application ZR > Gemini Web (Android) or `zragy account import-cookies`.",
+                    true,
+                );
+            }
+
+            let mut last_err = String::from("no ready account available");
+            for _ in 0..accounts.len() {
+                let now = now_ms();
+                let idx = if let Some(pos) = accounts.iter().position(|a| {
+                    a.id == cfg.active_account_id && a.cooldown_until_ms <= now && !a.cookie.is_empty()
+                }) {
+                    pos
+                } else if let Some(pos) = accounts
+                    .iter()
+                    .position(|a| a.cooldown_until_ms <= now && !a.cookie.is_empty())
+                {
+                    pos
+                } else {
+                    break;
+                };
+
+                let model_id = pick_model(&accounts[idx].available_models, &requested_model)
+                    .map(|m| m.mode_id.clone())
+                    .unwrap_or_default();
+                let res = send_chat(
+                    &accounts[idx].cookie,
+                    message,
+                    &model_id,
+                    &relay.gemini_conversation_id,
+                    &relay.parent_request_id,
+                    &relay.parent_response_id,
+                    context_prefix,
+                );
+                match res {
+                    Ok(reply) => {
+                        let _ = record_usage(base, &mut accounts[idx], message.len(), reply.text.len());
+                        relay.account_email = accounts[idx].email.clone();
+                        relay.model = requested_model;
+                        relay.gemini_conversation_id = reply.conversation_id;
+                        relay.parent_request_id = reply.request_id;
+                        relay.parent_response_id = reply.response_id;
+                        relay.prior_synced = true;
+                        relay.dirty_since_off = false;
+                        let _ = save_relay(base, &relay);
+                        return text_result(&reply.text, false);
+                    }
+                    Err(ClientError::RateLimited429(msg)) => {
+                        let _ = mark_rate_limited_429(base, &mut accounts[idx], COOLDOWN_429_MS);
+                        last_err = msg;
+                        continue;
+                    }
+                    Err(e) => {
+                        return text_result(&e.to_string(), true);
+                    }
+                }
+            }
+            text_result(&last_err, true)
+        }
+        "zragy_task_status" => {
+            let session_key = args
+                .get("session_key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("task-standalone");
+            let cfg = load_config(base);
+            let relay = load_relay(base, session_key, &cfg.default_model);
+            let res = obj(vec![
+                ("session_key", JsonValue::String(relay.session_key)),
+                ("gemini_conversation_id", JsonValue::String(relay.gemini_conversation_id)),
+                ("model", JsonValue::String(relay.model)),
+                ("account_email", JsonValue::String(relay.account_email)),
+            ]);
+            text_result(&res.to_json_pretty(), false)
+        }
+        _ => text_result(&format!("Unknown tool: {}", name), true),
+    }
+}
+
+pub fn handle_rpc_line(base: &Path, line: &str) -> Option<String> {
+    let req = match parse_json(line) {
+        Ok(v) => v,
+        Err(e) => {
+            return Some(
+                obj(vec![
+                    ("jsonrpc", JsonValue::String("2.0".to_string())),
+                    ("id", JsonValue::Null),
+                    (
+                        "error",
+                        obj(vec![
+                            ("code", JsonValue::Number(-32700.0)),
+                            ("message", JsonValue::String(e)),
+                        ]),
+                    ),
+                ])
+                .to_json_string(),
+            );
+        }
+    };
+
+    let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+    let id = req.get("id").cloned();
+
+    // Notifications do not receive responses.
+    let id_val = match id {
+        Some(v) => v,
+        None => return None,
+    };
+
+    let result = match method {
+        "initialize" => obj(vec![
+            ("protocolVersion", JsonValue::String("2024-11-05".to_string())),
+            (
+                "capabilities",
+                obj(vec![("tools", obj(vec![]))]),
+            ),
+            (
+                "serverInfo",
+                obj(vec![
+                    ("name", JsonValue::String("zragy".to_string())),
+                    ("version", JsonValue::String("1.0.0-zr".to_string())),
+                ]),
+            ),
+        ]),
+        "tools/list" => list_tools_result(),
+        "tools/call" => {
+            let params = req.get("params").cloned().unwrap_or_else(|| obj(vec![]));
+            let tname = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or_else(|| obj(vec![]));
+            call_tool(base, tname, &args)
+        }
+        "ping" => obj(vec![]),
+        _ => {
+            return Some(
+                obj(vec![
+                    ("jsonrpc", JsonValue::String("2.0".to_string())),
+                    ("id", id_val),
+                    (
+                        "error",
+                        obj(vec![
+                            ("code", JsonValue::Number(-32601.0)),
+                            ("message", JsonValue::String(format!("Method not found: {}", method))),
+                        ]),
+                    ),
+                ])
+                .to_json_string(),
+            );
+        }
+    };
+
+    Some(
+        obj(vec![
+            ("jsonrpc", JsonValue::String("2.0".to_string())),
+            ("id", id_val),
+            ("result", result),
+        ])
+        .to_json_string(),
+    )
+}
+
+pub fn serve_stdio() {
+    let base = zragy_home();
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    for line_res in stdin.lock().lines() {
+        let line = match line_res {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(resp) = handle_rpc_line(&base, &line) {
+            if writeln!(out, "{}", resp).is_err() || out.flush().is_err() {
+                break;
+            }
+        }
+    }
+}

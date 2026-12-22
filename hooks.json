@@ -1,0 +1,11 @@
+{
+  "zragy": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./bin/zragy-hook",
+        "timeout": 5
+      }
+    ]
+  }
+}

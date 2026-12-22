@@ -1,0 +1,466 @@
+// Clean-room HTTPS transport via `curl --config -` so cookies never leak in process argv.
+
+use crate::json::{parse_json, JsonValue};
+use crate::storage::ModelInfo;
+use std::env;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+#[derive(Debug, Clone)]
+pub struct SessionMeta {
+    pub csrf_token: String,
+    pub build_label: String,
+    pub session_id: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatReply {
+    pub text: String,
+    pub conversation_id: String,
+    pub request_id: String,
+    pub response_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClientError {
+    RateLimited429(String),
+    AuthExpired(String),
+    Network(String),
+    Parse(String),
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ClientError::RateLimited429(m) => write!(f, "rate limited (429): {}", m),
+            ClientError::AuthExpired(m) => write!(f, "auth expired: {}", m),
+            ClientError::Network(m) => write!(f, "network error: {}", m),
+            ClientError::Parse(m) => write!(f, "parse error: {}", m),
+        }
+    }
+}
+
+fn curl_escape_cfg(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\r', "")
+        .replace('\n', "")
+}
+
+fn curl_request(
+    url: &str,
+    cookie: &str,
+    post_body: Option<&str>,
+    content_type: Option<&str>,
+    timeout_secs: u64,
+) -> Result<(u16, String), ClientError> {
+    let mut cfg = String::new();
+    cfg.push_str(&format!("url = \"{}\"\n", curl_escape_cfg(url)));
+    cfg.push_str("silent\n");
+    cfg.push_str("show-error\n");
+    cfg.push_str("compressed\n");
+    cfg.push_str(&format!("max-time = {}\n", timeout_secs));
+    cfg.push_str("write-out = \"\\n__ZRAGY_HTTP__:%{http_code}\"\n");
+    cfg.push_str("user-agent = \"Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36\"\n");
+    if !cookie.trim().is_empty() {
+        cfg.push_str(&format!("header = \"Cookie: {}\"\n", curl_escape_cfg(cookie)));
+    }
+    if let Some(ct) = content_type {
+        cfg.push_str(&format!("header = \"Content-Type: {}\"\n", curl_escape_cfg(ct)));
+    }
+    if let Some(body) = post_body {
+        cfg.push_str(&format!("data-raw = \"{}\"\n", curl_escape_cfg(body)));
+    }
+
+    let mut cmd = Command::new("curl");
+    cmd.arg("--config").arg("-");
+    if let Ok(ca) = env::var("SSL_CERT_FILE") {
+        if !ca.trim().is_empty() {
+            cmd.env("SSL_CERT_FILE", ca);
+        }
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ClientError::Network(format!("spawn curl failed: {}", e)))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(cfg.as_bytes())
+            .map_err(|e| ClientError::Network(format!("write curl config failed: {}", e)))?;
+    }
+
+    let out = child
+        .wait_with_output()
+        .map_err(|e| ClientError::Network(format!("wait curl failed: {}", e)))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(ClientError::Network(if stderr.is_empty() {
+            format!("curl exit {}", out.status)
+        } else {
+            stderr
+        }));
+    }
+
+    let full = String::from_utf8_lossy(&out.stdout).to_string();
+    let marker = "\n__ZRAGY_HTTP__:";
+    let (body, code) = if let Some(idx) = full.rfind(marker) {
+        let code_str = full[idx + marker.len()..].trim();
+        let code = code_str.parse::<u16>().unwrap_or(0);
+        (full[..idx].to_string(), code)
+    } else {
+        (full, 0)
+    };
+
+    if code == 429 {
+        return Err(ClientError::RateLimited429(
+            "upstream returned HTTP 429".to_string(),
+        ));
+    }
+    if code == 401 || code == 403 {
+        return Err(ClientError::AuthExpired(format!("upstream HTTP {}", code)));
+    }
+    Ok((code, body))
+}
+
+fn extract_between(haystack: &str, prefix: &str, terminator: char) -> Option<String> {
+    let idx = haystack.find(prefix)?;
+    let rest = &haystack[idx + prefix.len()..];
+    let end = rest.find(terminator)?;
+    Some(rest[..end].to_string())
+}
+
+pub fn extract_email_from_html(html: &str) -> Option<String> {
+    for marker in ["\"email\":\"", "\"oPEP7c\":\"", "aria-label=\"Google Account: "] {
+        if let Some(idx) = html.find(marker) {
+            let slice = &html[idx + marker.len()..];
+            let end = slice
+                .find(|c: char| c == '"' || c == ')' || c == ' ' || c == '<')
+                .unwrap_or(slice.len().min(96));
+            let cand = slice[..end].trim();
+            if cand.contains('@') && cand.contains('.') && !cand.contains(' ') {
+                return Some(cand.to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+pub fn fetch_session_meta(cookie: &str) -> Result<SessionMeta, ClientError> {
+    let (code, html) = curl_request("https://gemini.google.com/app", cookie, None, None, 20)?;
+    if code == 302 || code == 303 || html.contains("accounts.google.com/ServiceLogin") {
+        return Err(ClientError::AuthExpired(
+            "redirected to Google login".to_string(),
+        ));
+    }
+    let csrf_token = extract_between(&html, "\"SNlM0e\":\"", '"')
+        .unwrap_or_default();
+    let build_label = extract_between(&html, "\"cfb2h\":\"", '"')
+        .unwrap_or_default();
+    let session_id = extract_between(&html, "\"FdrFJe\":\"", '"')
+        .unwrap_or_default();
+    let email = extract_email_from_html(&html).unwrap_or_default();
+
+    if csrf_token.is_empty() && !cookie.is_empty() {
+        return Err(ClientError::AuthExpired(
+            "session token missing in Gemini page (cookie may be expired)".to_string(),
+        ));
+    }
+    Ok(SessionMeta {
+        csrf_token,
+        build_label,
+        session_id,
+        email,
+    })
+}
+
+pub fn slugify(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            out.push(lower);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+pub fn sync_models(cookie: &str) -> Result<(SessionMeta, Vec<ModelInfo>), ClientError> {
+    let meta = fetch_session_meta(cookie)?;
+    let url = format!(
+        "https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=otAQ7b&source-path=%2Fapp&bl={}&f.sid={}&rt=c",
+        url_encode(&meta.build_label),
+        url_encode(&meta.session_id)
+    );
+    let f_req = r#"[[["otAQ7b","[]",null,"generic"]]]"#;
+    let body = format!(
+        "f.req={}&at={}&",
+        url_encode(f_req),
+        url_encode(&meta.csrf_token)
+    );
+    let (_code, resp) = curl_request(
+        &url,
+        cookie,
+        Some(&body),
+        Some("application/x-www-form-urlencoded;charset=UTF-8"),
+        20,
+    )?;
+    let models = parse_models_from_batchexecute(&resp);
+    Ok((meta, models))
+}
+
+pub fn parse_models_from_batchexecute(raw: &str) -> Vec<ModelInfo> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("[[") || !trimmed.contains("otAQ7b") {
+            continue;
+        }
+        if let Ok(val) = parse_json(trimmed) {
+            find_ot_aq7b_payloads(&val, &mut out);
+        }
+    }
+    out.sort_by(|a, b| b.tier.cmp(&a.tier).then_with(|| a.slug.cmp(&b.slug)));
+    out.dedup_by(|a, b| a.mode_id == b.mode_id);
+    out
+}
+
+fn find_ot_aq7b_payloads(val: &JsonValue, out: &mut Vec<ModelInfo>) {
+    if let Some(arr) = val.as_array() {
+        if arr.get(1).and_then(|v| v.as_str()) == Some("otAQ7b") {
+            if let Some(payload_str) = arr.get(2).and_then(|v| v.as_str()) {
+                if let Ok(payload) = parse_json(payload_str) {
+                    collect_models_recursive(&payload, out);
+                    return;
+                }
+            }
+        }
+        for item in arr {
+            find_ot_aq7b_payloads(item, out);
+        }
+    }
+}
+
+fn collect_models_recursive(val: &JsonValue, out: &mut Vec<ModelInfo>) {
+    match val {
+        JsonValue::Array(arr) => {
+            if arr.len() >= 2 {
+                if let (Some(id), Some(name)) = (arr[0].as_str(), arr[1].as_str()) {
+                    let is_hex16 = id.len() == 16 && id.chars().all(|c| c.is_ascii_hexdigit());
+                    if is_hex16 && !name.trim().is_empty() {
+                        let slug = slugify(name);
+                        let tier = infer_tier(&slug);
+                        out.push(ModelInfo {
+                            mode_id: id.to_string(),
+                            slug: if slug.is_empty() { id.to_string() } else { slug },
+                            display_name: name.trim().to_string(),
+                            tier,
+                        });
+                    }
+                }
+            }
+            for item in arr {
+                collect_models_recursive(item, out);
+            }
+        }
+        JsonValue::Object(map) => {
+            for v in map.values() {
+                collect_models_recursive(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn infer_tier(slug: &str) -> u32 {
+    if slug.contains("carbon") || slug.contains("ultra") {
+        90
+    } else if slug.contains("neon") || slug.contains("pro") {
+        70
+    } else if slug.contains("helium") || slug.contains("flash") {
+        50
+    } else {
+        60
+    }
+}
+
+pub fn pick_model<'a>(models: &'a [ModelInfo], requested: &str) -> Option<&'a ModelInfo> {
+    if models.is_empty() {
+        return None;
+    }
+    let req = requested.trim().to_ascii_lowercase();
+    if req.is_empty() || req == "auto-best" {
+        return models.iter().max_by_key(|m| m.tier);
+    }
+    models
+        .iter()
+        .find(|m| m.mode_id.eq_ignore_ascii_case(&req))
+        .or_else(|| models.iter().find(|m| m.slug.eq_ignore_ascii_case(&req)))
+        .or_else(|| models.iter().find(|m| m.slug.contains(&req)))
+        .or_else(|| models.iter().max_by_key(|m| m.tier))
+}
+
+pub fn send_chat(
+    cookie: &str,
+    message: &str,
+    model_id: &str,
+    conv_id: &str,
+    req_id: &str,
+    resp_id: &str,
+    context_prefix: &str,
+) -> Result<ChatReply, ClientError> {
+    let meta = fetch_session_meta(cookie)?;
+    let full_prompt = if context_prefix.trim().is_empty() {
+        message.to_string()
+    } else {
+        format!("{}\n\n{}", context_prefix.trim(), message)
+    };
+    let inner = format!(
+        "[[{},0,null,null,null,null,0],[\"en\"],[{},{},{}],null,null,null,[1],null,null,1,0,null,null,null,null,null,null,0]",
+        JsonValue::String(full_prompt).to_json_string(),
+        if conv_id.is_empty() {
+            "null".to_string()
+        } else {
+            JsonValue::String(conv_id.to_string()).to_json_string()
+        },
+        if req_id.is_empty() {
+            "null".to_string()
+        } else {
+            JsonValue::String(req_id.to_string()).to_json_string()
+        },
+        if resp_id.is_empty() {
+            "null".to_string()
+        } else {
+            JsonValue::String(resp_id.to_string()).to_json_string()
+        },
+    );
+    let _ = model_id;
+    let f_req = format!("[null,{}]", JsonValue::String(inner).to_json_string());
+    let url = format!(
+        "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?bl={}&f.sid={}&rt=c",
+        url_encode(&meta.build_label),
+        url_encode(&meta.session_id)
+    );
+    let body = format!(
+        "f.req={}&at={}&",
+        url_encode(&f_req),
+        url_encode(&meta.csrf_token)
+    );
+    let (_code, resp) = curl_request(
+        &url,
+        cookie,
+        Some(&body),
+        Some("application/x-www-form-urlencoded;charset=UTF-8"),
+        90,
+    )?;
+    parse_stream_reply(&resp, conv_id, req_id, resp_id)
+}
+
+fn parse_stream_reply(
+    raw: &str,
+    fallback_conv: &str,
+    fallback_req: &str,
+    fallback_resp: &str,
+) -> Result<ChatReply, ClientError> {
+    let mut best_text = String::new();
+    let mut conv_id = fallback_conv.to_string();
+    let mut req_id = fallback_req.to_string();
+    let mut resp_id = fallback_resp.to_string();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("[[") || !trimmed.contains("wrb.fr") {
+            continue;
+        }
+        let val = match parse_json(trimmed) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let rows = match val.as_array() {
+            Some(a) => a,
+            None => continue,
+        };
+        for row_val in rows {
+            let row = match row_val.as_array() {
+                Some(r) => r,
+                None => continue,
+            };
+            if row.first().and_then(|v| v.as_str()) != Some("wrb.fr") {
+                continue;
+            }
+            let payload_str = match row.get(2).and_then(|v| v.as_str()) {
+                Some(s) => s,
+                None => continue,
+            };
+            let payload = match parse_json(payload_str) {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
+            if let Some(meta) = payload.as_array().and_then(|a| a.get(1)).and_then(|v| v.as_array()) {
+                if let Some(c) = meta.first().and_then(|v| v.as_str()) {
+                    if !c.is_empty() {
+                        conv_id = c.to_string();
+                    }
+                }
+                if let Some(r) = meta.get(1).and_then(|v| v.as_str()) {
+                    if !r.is_empty() {
+                        req_id = r.to_string();
+                    }
+                }
+            }
+            if let Some(cands) = payload.as_array().and_then(|a| a.get(4)).and_then(|v| v.as_array()) {
+                if let Some(first_cand) = cands.first().and_then(|v| v.as_array()) {
+                    if let Some(rc) = first_cand.first().and_then(|v| v.as_str()) {
+                        if !rc.is_empty() {
+                            resp_id = rc.to_string();
+                        }
+                    }
+                    if let Some(parts) = first_cand.get(1).and_then(|v| v.as_array()) {
+                        if let Some(t) = parts.first().and_then(|v| v.as_str()) {
+                            if t.len() >= best_text.len() {
+                                best_text = t.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if best_text.is_empty() {
+        return Err(ClientError::Parse(
+            "could not extract reply text from Gemini response".to_string(),
+        ));
+    }
+    Ok(ChatReply {
+        text: best_text,
+        conversation_id: conv_id,
+        request_id: req_id,
+        response_id: resp_id,
+    })
+}
+
+pub fn url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}

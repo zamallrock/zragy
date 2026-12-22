@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "zragy": {
+      "command": "./bin/zragy-mcp",
+      "args": []
+    }
+  }
+}

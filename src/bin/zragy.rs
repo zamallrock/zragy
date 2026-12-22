@@ -1,0 +1,315 @@
+// ZRagy CLI (Pure Rust std-only, Apache-2.0).
+
+use std::env;
+use std::fs;
+use std::process;
+use zragy::gemini_client::{pick_model, send_chat, sync_models};
+use zragy::storage::{
+    account_id_from_email, current_day_key, load_accounts, load_config, now_ms,
+    parse_netscape_cookies_txt, pick_ready_account, record_usage, remove_account, save_account,
+    save_config, zragy_home, Account,
+};
+
+fn usage() {
+    eprintln!(
+        "zragy 1.0.0-zr (Pure Rust)\n\
+         Usage:\n\
+           zragy version\n\
+           zragy status\n\
+           zragy sync\n\
+           zragy chat <prompt>\n\
+           zragy config set default-relay <true|false>\n\
+           zragy config set default-model <model>\n\
+           zragy account list\n\
+           zragy account use <id_or_email>\n\
+           zragy account remove <id_or_email>\n\
+           zragy account import-cookies <path> [--email <email>]"
+    );
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        usage();
+        process::exit(2);
+    }
+    let base = zragy_home();
+
+    match args[0].as_str() {
+        "version" | "--version" | "-V" => {
+            println!("zragy 1.0.0-zr");
+        }
+        "status" => {
+            let cfg = load_config(&base);
+            let accounts = load_accounts(&base);
+            let now = now_ms();
+            let active = pick_ready_account(&accounts, &cfg.active_account_id, now);
+            println!("home: {}", base.display());
+            println!("default_model: {}", cfg.default_model);
+            println!("default_relay: {}", cfg.default_relay);
+            println!("accounts: {}", accounts.len());
+            if let Some(a) = active {
+                println!(
+                    "active: {} (models={}, requests_today={})",
+                    if a.email.is_empty() { &a.id } else { &a.email },
+                    a.available_models.len(),
+                    a.requests_today
+                );
+            } else {
+                println!("active: (none)");
+            }
+        }
+        "sync" => {
+            let mut accounts = load_accounts(&base);
+            if accounts.is_empty() {
+                eprintln!("No accounts connected.");
+                process::exit(1);
+            }
+            let mut ok = 0usize;
+            for acc in accounts.iter_mut() {
+                match sync_models(&acc.cookie) {
+                    Ok((meta, models)) => {
+                        if acc.email.is_empty() && !meta.email.is_empty() {
+                            acc.email = meta.email;
+                        }
+                        if !models.is_empty() {
+                            acc.available_models = models;
+                        }
+                        if let Err(e) = save_account(&base, acc) {
+                            eprintln!("save error {}: {}", acc.id, e);
+                            continue;
+                        }
+                        println!(
+                            "synced {} (models={})",
+                            if acc.email.is_empty() { &acc.id } else { &acc.email },
+                            acc.available_models.len()
+                        );
+                        ok += 1;
+                    }
+                    Err(e) => {
+                        eprintln!("sync failed {}: {}", acc.id, e);
+                    }
+                }
+            }
+            if ok == 0 {
+                process::exit(1);
+            }
+        }
+        "config" => {
+            if args.len() < 4 || args[1] != "set" {
+                usage();
+                process::exit(2);
+            }
+            let mut cfg = load_config(&base);
+            match args[2].as_str() {
+                "default-relay" => {
+                    cfg.default_relay = matches!(args[3].as_str(), "true" | "1" | "on" | "yes");
+                }
+                "default-model" => {
+                    cfg.default_model = args[3].clone();
+                }
+                other => {
+                    eprintln!("Unknown config key: {}", other);
+                    process::exit(2);
+                }
+            }
+            if let Err(e) = save_config(&base, &cfg) {
+                eprintln!("Failed to save config: {}", e);
+                process::exit(1);
+            }
+            println!("ok");
+        }
+        "account" => {
+            let sub = args.get(1).map(|s| s.as_str()).unwrap_or("list");
+            match sub {
+                "list" => {
+                    let cfg = load_config(&base);
+                    let accounts = load_accounts(&base);
+                    let now = now_ms();
+                    if accounts.is_empty() {
+                        println!("(no accounts)");
+                        return;
+                    }
+                    for a in accounts {
+                        let status = if a.cooldown_until_ms > now {
+                            "cooldown_429"
+                        } else if a.id == cfg.active_account_id {
+                            "active"
+                        } else {
+                            "ready"
+                        };
+                        let label = if a.email.is_empty() { &a.id } else { &a.email };
+                        println!(
+                            "{} | id={} | status={} | models={} | req_today={}",
+                            label,
+                            a.id,
+                            status,
+                            a.available_models.len(),
+                            a.requests_today
+                        );
+                    }
+                }
+                "use" => {
+                    let target = match args.get(2) {
+                        Some(t) => t,
+                        None => {
+                            usage();
+                            process::exit(2);
+                        }
+                    };
+                    let accounts = load_accounts(&base);
+                    let found = accounts
+                        .iter()
+                        .find(|a| a.id == *target || a.email.eq_ignore_ascii_case(target));
+                    match found {
+                        Some(acc) => {
+                            let mut cfg = load_config(&base);
+                            cfg.active_account_id = acc.id.clone();
+                            if let Err(e) = save_config(&base, &cfg) {
+                                eprintln!("save config failed: {}", e);
+                                process::exit(1);
+                            }
+                            println!("active: {}", acc.email);
+                        }
+                        None => {
+                            eprintln!("Account not found: {}", target);
+                            process::exit(1);
+                        }
+                    }
+                }
+                "remove" => {
+                    let target = match args.get(2) {
+                        Some(t) => t,
+                        None => {
+                            usage();
+                            process::exit(2);
+                        }
+                    };
+                    match remove_account(&base, target) {
+                        Ok(true) => println!("removed: {}", target),
+                        Ok(false) => {
+                            eprintln!("Account not found: {}", target);
+                            process::exit(1);
+                        }
+                        Err(e) => {
+                            eprintln!("remove failed: {}", e);
+                            process::exit(1);
+                        }
+                    }
+                }
+                "import-cookies" => {
+                    let path = match args.get(2) {
+                        Some(p) => p,
+                        None => {
+                            usage();
+                            process::exit(2);
+                        }
+                    };
+                    let mut email = String::new();
+                    let mut i = 3;
+                    while i < args.len() {
+                        if args[i] == "--email" && i + 1 < args.len() {
+                            email = args[i + 1].trim().to_ascii_lowercase();
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    let raw = match fs::read_to_string(path) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            eprintln!("Failed to read {}: {}", path, e);
+                            process::exit(1);
+                        }
+                    };
+                    let cookie = match parse_netscape_cookies_txt(&raw) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            eprintln!("Invalid cookies.txt: {}", e);
+                            process::exit(1);
+                        }
+                    };
+                    let id = if !email.is_empty() {
+                        account_id_from_email(&email)
+                    } else {
+                        account_id_from_email(&cookie[..cookie.len().min(32)])
+                    };
+                    let acc = Account {
+                        id: id.clone(),
+                        email: email.clone(),
+                        cookie,
+                        available_models: Vec::new(),
+                        active_mode_id: String::new(),
+                        cooldown_until_ms: 0,
+                        requests_today: 0,
+                        chars_sent_today: 0,
+                        chars_recv_today: 0,
+                        day_key: current_day_key(),
+                    };
+                    if let Err(e) = save_account(&base, &acc) {
+                        eprintln!("Failed to save account: {}", e);
+                        process::exit(1);
+                    }
+                    let mut cfg = load_config(&base);
+                    if cfg.active_account_id.is_empty() {
+                        cfg.active_account_id = id.clone();
+                        let _ = save_config(&base, &cfg);
+                    }
+                    println!(
+                        "imported: {} (id={})",
+                        if email.is_empty() { &id } else { &email },
+                        id
+                    );
+                }
+                _ => {
+                    usage();
+                    process::exit(2);
+                }
+            }
+        }
+        "chat" => {
+            if args.len() < 2 {
+                usage();
+                process::exit(2);
+            }
+            let prompt = args[1..].join(" ");
+            let cfg = load_config(&base);
+            let mut accounts = load_accounts(&base);
+            let now = now_ms();
+            let pos = accounts
+                .iter()
+                .position(|a| {
+                    a.id == cfg.active_account_id && a.cooldown_until_ms <= now && !a.cookie.is_empty()
+                })
+                .or_else(|| {
+                    accounts
+                        .iter()
+                        .position(|a| a.cooldown_until_ms <= now && !a.cookie.is_empty())
+                });
+            let idx = match pos {
+                Some(i) => i,
+                None => {
+                    eprintln!("No ready Gemini Web account available.");
+                    process::exit(1);
+                }
+            };
+            let model_id = pick_model(&accounts[idx].available_models, &cfg.default_model)
+                .map(|m| m.mode_id.clone())
+                .unwrap_or_default();
+            match send_chat(&accounts[idx].cookie, &prompt, &model_id, "", "", "", "") {
+                Ok(reply) => {
+                    let _ = record_usage(&base, &mut accounts[idx], prompt.len(), reply.text.len());
+                    println!("{}", reply.text);
+                }
+                Err(e) => {
+                    eprintln!("{}", e);
+                    process::exit(1);
+                }
+            }
+        }
+        _ => {
+            usage();
+            process::exit(2);
+        }
+    }
+}

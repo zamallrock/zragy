@@ -1,0 +1,31 @@
+[package]
+name = "zragy"
+version = "1.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Clean-room Pure Rust plugin connecting Gemini Web quota with Antigravity ZR Android and Desktop."
+authors = ["zamallrock"]
+
+[lib]
+name = "zragy"
+path = "src/lib.rs"
+
+[[bin]]
+name = "zragy"
+path = "src/bin/zragy.rs"
+
+[[bin]]
+name = "zragy-hook"
+path = "src/bin/zragy-hook.rs"
+
+[[bin]]
+name = "zragy-mcp"
+path = "src/bin/zragy-mcp.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

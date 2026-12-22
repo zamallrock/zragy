@@ -1,0 +1,516 @@
+// Local config, account slot (0600), relay binding, Netscape cookies.txt, and 429 failover.
+
+use crate::json::{obj, parse_json, JsonValue};
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone)]
+pub struct ModelInfo {
+    pub mode_id: String,
+    pub slug: String,
+    pub display_name: String,
+    pub tier: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub default_model: String,
+    pub default_relay: bool,
+    pub active_account_id: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            default_model: "auto-best".to_string(),
+            default_relay: false,
+            active_account_id: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Account {
+    pub id: String,
+    pub email: String,
+    pub cookie: String,
+    pub available_models: Vec<ModelInfo>,
+    pub active_mode_id: String,
+    pub cooldown_until_ms: u64,
+    pub requests_today: u64,
+    pub chars_sent_today: u64,
+    pub chars_recv_today: u64,
+    pub day_key: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RelayState {
+    pub session_key: String,
+    pub relay_enabled: bool,
+    pub model: String,
+    pub account_email: String,
+    pub gemini_conversation_id: String,
+    pub parent_request_id: String,
+    pub parent_response_id: String,
+    pub subagent_id: String,
+    pub dirty_since_off: bool,
+    pub prior_synced: bool,
+}
+
+impl RelayState {
+    pub fn new(session_key: &str, default_model: &str) -> Self {
+        Self {
+            session_key: session_key.to_string(),
+            relay_enabled: false,
+            model: default_model.to_string(),
+            account_email: String::new(),
+            gemini_conversation_id: String::new(),
+            parent_request_id: String::new(),
+            parent_response_id: String::new(),
+            subagent_id: String::new(),
+            dirty_since_off: false,
+            prior_synced: false,
+        }
+    }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn current_day_key() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("{}", secs / 86_400)
+}
+
+pub fn zragy_home() -> PathBuf {
+    if let Ok(custom) = env::var("ZRAGY_HOME") {
+        let t = custom.trim();
+        if !t.is_empty() {
+            return PathBuf::from(t);
+        }
+    }
+    let home = env::var("HOME")
+        .or_else(|_| env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(home).join(".config").join("zragy")
+}
+
+pub fn ensure_dir_0700(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("create_dir_all {:?}: {}", dir, e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+pub fn write_atomic_0600(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        ensure_dir_0700(parent)?;
+    }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("refusing to overwrite symlink {:?}", path));
+        }
+    }
+    let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), now_ms()));
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+        }
+        f.write_all(content.as_bytes())?;
+        let _ = f.sync_all();
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("write tmp {:?}: {}", tmp, e));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("rename {:?} -> {:?}: {}", tmp, path, e));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+pub fn fnv1a_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in input.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{:016x}", hash)
+}
+
+pub fn account_id_from_email(email: &str) -> String {
+    fnv1a_hex(&email.trim().to_ascii_lowercase())
+}
+
+pub fn sanitize_session_key(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        "default".to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub fn config_path(base: &Path) -> PathBuf {
+    base.join("config.json")
+}
+
+pub fn accounts_dir(base: &Path) -> PathBuf {
+    base.join("accounts")
+}
+
+pub fn relays_dir(base: &Path) -> PathBuf {
+    base.join("relays")
+}
+
+pub fn load_config(base: &Path) -> Config {
+    let path = config_path(base);
+    let raw = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(_) => return Config::default(),
+    };
+    let val = match parse_json(&raw) {
+        Ok(v) => v,
+        Err(_) => return Config::default(),
+    };
+    Config {
+        default_model: val
+            .get("default_model")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("auto-best")
+            .to_string(),
+        default_relay: val
+            .get("default_relay")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        active_account_id: val
+            .get("active_account_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+    }
+}
+
+pub fn save_config(base: &Path, cfg: &Config) -> Result<(), String> {
+    let v = obj(vec![
+        ("default_model", JsonValue::String(cfg.default_model.clone())),
+        ("default_relay", JsonValue::Bool(cfg.default_relay)),
+        ("active_account_id", JsonValue::String(cfg.active_account_id.clone())),
+    ]);
+    write_atomic_0600(&config_path(base), &v.to_json_pretty())
+}
+
+pub fn save_account(base: &Path, acc: &Account) -> Result<(), String> {
+    let models = JsonValue::Array(
+        acc.available_models
+            .iter()
+            .map(|m| {
+                obj(vec![
+                    ("mode_id", JsonValue::String(m.mode_id.clone())),
+                    ("slug", JsonValue::String(m.slug.clone())),
+                    ("display_name", JsonValue::String(m.display_name.clone())),
+                    ("tier", JsonValue::Number(m.tier as f64)),
+                ])
+            })
+            .collect(),
+    );
+    let v = obj(vec![
+        ("id", JsonValue::String(acc.id.clone())),
+        ("email", JsonValue::String(acc.email.clone())),
+        ("cookie", JsonValue::String(acc.cookie.clone())),
+        ("available_models", models),
+        ("active_mode_id", JsonValue::String(acc.active_mode_id.clone())),
+        ("cooldown_until_ms", JsonValue::Number(acc.cooldown_until_ms as f64)),
+        ("requests_today", JsonValue::Number(acc.requests_today as f64)),
+        ("chars_sent_today", JsonValue::Number(acc.chars_sent_today as f64)),
+        ("chars_recv_today", JsonValue::Number(acc.chars_recv_today as f64)),
+        ("day_key", JsonValue::String(acc.day_key.clone())),
+    ]);
+    let path = accounts_dir(base).join(format!("{}.json", sanitize_session_key(&acc.id)));
+    write_atomic_0600(&path, &v.to_json_pretty())
+}
+
+pub fn load_accounts(base: &Path) -> Vec<Account> {
+    let dir = accounts_dir(base);
+    let entries = match fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(_) => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let raw = match fs::read_to_string(&p) {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let v = match parse_json(&raw) {
+            Ok(val) => val,
+            Err(_) => continue,
+        };
+        let id = v
+            .get("id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let models = v
+            .get("available_models")
+            .and_then(|x| x.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        Some(ModelInfo {
+                            mode_id: m.get("mode_id")?.as_str()?.to_string(),
+                            slug: m.get("slug")?.as_str()?.to_string(),
+                            display_name: m
+                                .get("display_name")
+                                .and_then(|d| d.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            tier: m.get("tier").and_then(|t| t.as_u64()).unwrap_or(0) as u32,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push(Account {
+            id,
+            email: v.get("email").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            cookie: v.get("cookie").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            available_models: models,
+            active_mode_id: v
+                .get("active_mode_id")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
+            cooldown_until_ms: v
+                .get("cooldown_until_ms")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0),
+            requests_today: v.get("requests_today").and_then(|x| x.as_u64()).unwrap_or(0),
+            chars_sent_today: v
+                .get("chars_sent_today")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0),
+            chars_recv_today: v
+                .get("chars_recv_today")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0),
+            day_key: v.get("day_key").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        });
+    }
+    out.sort_by(|a, b| a.email.cmp(&b.email).then_with(|| a.id.cmp(&b.id)));
+    out
+}
+
+pub fn remove_account(base: &Path, id_or_email: &str) -> Result<bool, String> {
+    let accounts = load_accounts(base);
+    let target = accounts
+        .iter()
+        .find(|a| a.id == id_or_email || a.email.eq_ignore_ascii_case(id_or_email));
+    if let Some(acc) = target {
+        let path = accounts_dir(base).join(format!("{}.json", sanitize_session_key(&acc.id)));
+        if path.exists() {
+            fs::remove_file(&path).map_err(|e| format!("remove {:?}: {}", path, e))?;
+        }
+        let mut cfg = load_config(base);
+        if cfg.active_account_id == acc.id {
+            cfg.active_account_id = String::new();
+            let _ = save_config(base, &cfg);
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub fn pick_ready_account<'a>(
+    accounts: &'a [Account],
+    preferred_id: &str,
+    now: u64,
+) -> Option<&'a Account> {
+    if !preferred_id.is_empty() {
+        if let Some(acc) = accounts
+            .iter()
+            .find(|a| a.id == preferred_id && a.cooldown_until_ms <= now && !a.cookie.is_empty())
+        {
+            return Some(acc);
+        }
+    }
+    accounts
+        .iter()
+        .find(|a| a.cooldown_until_ms <= now && !a.cookie.is_empty())
+}
+
+pub fn mark_rate_limited_429(base: &Path, acc: &mut Account, cooldown_ms: u64) -> Result<(), String> {
+    acc.cooldown_until_ms = now_ms().saturating_add(cooldown_ms);
+    save_account(base, acc)
+}
+
+pub fn record_usage(base: &Path, acc: &mut Account, sent: usize, recv: usize) -> Result<(), String> {
+    let today = current_day_key();
+    if acc.day_key != today {
+        acc.day_key = today;
+        acc.requests_today = 0;
+        acc.chars_sent_today = 0;
+        acc.chars_recv_today = 0;
+    }
+    acc.requests_today = acc.requests_today.saturating_add(1);
+    acc.chars_sent_today = acc.chars_sent_today.saturating_add(sent as u64);
+    acc.chars_recv_today = acc.chars_recv_today.saturating_add(recv as u64);
+    save_account(base, acc)
+}
+
+pub fn load_relay(base: &Path, session_key: &str, default_model: &str) -> RelayState {
+    let safe = sanitize_session_key(session_key);
+    let path = relays_dir(base).join(format!("{}.json", safe));
+    let raw = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(_) => return RelayState::new(&safe, default_model),
+    };
+    let v = match parse_json(&raw) {
+        Ok(val) => val,
+        Err(_) => return RelayState::new(&safe, default_model),
+    };
+    RelayState {
+        session_key: safe,
+        relay_enabled: v
+            .get("relay_enabled")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        model: v
+            .get("model")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_model)
+            .to_string(),
+        account_email: v
+            .get("account_email")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        gemini_conversation_id: v
+            .get("gemini_conversation_id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        parent_request_id: v
+            .get("parent_request_id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        parent_response_id: v
+            .get("parent_response_id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        subagent_id: v
+            .get("subagent_id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        dirty_since_off: v
+            .get("dirty_since_off")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        prior_synced: v
+            .get("prior_synced")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+    }
+}
+
+pub fn save_relay(base: &Path, state: &RelayState) -> Result<(), String> {
+    let v = obj(vec![
+        ("session_key", JsonValue::String(state.session_key.clone())),
+        ("relay_enabled", JsonValue::Bool(state.relay_enabled)),
+        ("model", JsonValue::String(state.model.clone())),
+        ("account_email", JsonValue::String(state.account_email.clone())),
+        (
+            "gemini_conversation_id",
+            JsonValue::String(state.gemini_conversation_id.clone()),
+        ),
+        (
+            "parent_request_id",
+            JsonValue::String(state.parent_request_id.clone()),
+        ),
+        (
+            "parent_response_id",
+            JsonValue::String(state.parent_response_id.clone()),
+        ),
+        ("subagent_id", JsonValue::String(state.subagent_id.clone())),
+        ("dirty_since_off", JsonValue::Bool(state.dirty_since_off)),
+        ("prior_synced", JsonValue::Bool(state.prior_synced)),
+    ]);
+    let path = relays_dir(base).join(format!("{}.json", sanitize_session_key(&state.session_key)));
+    write_atomic_0600(&path, &v.to_json_pretty())
+}
+
+pub fn parse_netscape_cookies_txt(raw: &str) -> Result<String, String> {
+    let mut pairs = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Netscape format allows "#HttpOnly_" prefix for HttpOnly cookies.
+        let clean = if let Some(rest) = trimmed.strip_prefix("#HttpOnly_") {
+            rest
+        } else if trimmed.starts_with('#') {
+            continue;
+        } else {
+            trimmed
+        };
+        let cols: Vec<&str> = clean.split('\t').collect();
+        if cols.len() < 7 {
+            continue;
+        }
+        let domain = cols[0].trim().to_ascii_lowercase();
+        if domain.ends_with(".google.com")
+            || domain == "google.com"
+            || domain == "gemini.google.com"
+        {
+            let name = cols[5].trim();
+            let value = cols[6].trim();
+            if !name.is_empty() && !value.is_empty() {
+                pairs.push(format!("{}={}", name, value));
+            }
+        }
+    }
+    if pairs.is_empty() {
+        return Err("no google.com cookies found in cookies.txt".to_string());
+    }
+    Ok(pairs.join("; "))
+}

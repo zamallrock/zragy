@@ -1,0 +1,12 @@
+{
+  "name": "zragy",
+  "displayName": "ZRagy",
+  "version": "1.0.0-zr",
+  "description": "Clean-room Pure Rust plugin connecting Gemini Web quota to Antigravity ZR Android and Desktop via PreInvocation hooks, flash_lite relay, dynamic model sync, and multi-account 429 failover.",
+  "license": "Apache-2.0",
+  "author": {
+    "name": "zamallrock"
+  },
+  "homepage": "https://github.com/zamallrock/zragy",
+  "repository": "https://github.com/zamallrock/zragy"
+}

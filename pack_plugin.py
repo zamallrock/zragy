@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""Package ZRagy plugin into dist/zragy.zip with 0755 permissions on bin/*."""
+import os
+import stat
+import zipfile
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+TARGET_DIR = os.environ.get("CARGO_TARGET_DIR") or os.path.join(ROOT, "target")
+RELEASE_DIR = os.path.join(TARGET_DIR, "release")
+DIST = os.path.join(ROOT, "dist")
+OUT_ZIP = os.path.join(DIST, "zragy.zip")
+
+FILES = [
+    ("plugin.json", "plugin.json", 0o644),
+    ("hooks.json", "hooks.json", 0o644),
+    ("mcp_config.json", "mcp_config.json", 0o644),
+    ("LICENSE", "LICENSE", 0o644),
+    ("README.md", "README.md", 0o644),
+    ("skills/zragy/SKILL.md", "skills/zragy/SKILL.md", 0o644),
+    ("rules/AGENTS.md", "rules/AGENTS.md", 0o644),
+    (os.path.join(RELEASE_DIR, "zragy"), "bin/zragy", 0o755),
+    (os.path.join(RELEASE_DIR, "zragy-hook"), "bin/zragy-hook", 0o755),
+    (os.path.join(RELEASE_DIR, "zragy-mcp"), "bin/zragy-mcp", 0o755),
+]
+
+os.makedirs(DIST, exist_ok=True)
+tmp = OUT_ZIP + ".tmp"
+with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+    for src_rel, arc_name, mode in FILES:
+        src = os.path.join(ROOT, src_rel)
+        if not os.path.isfile(src):
+            raise SystemExit(f"Missing required file: {src}")
+        zi = zipfile.ZipInfo(arc_name)
+        zi.date_time = (2026, 12, 22, 0, 0, 0)
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        zi.external_attr = (stat.S_IFREG | mode) << 16
+        with open(src, "rb") as f:
+            zf.writestr(zi, f.read())
+os.replace(tmp, OUT_ZIP)
+
+with zipfile.ZipFile(OUT_ZIP, "r") as zf:
+    bad = zf.testzip()
+    if bad is not None:
+        raise SystemExit(f"ZIP integrity check failed on {bad}")
+    print(f"PACKED OK: {OUT_ZIP} ({os.path.getsize(OUT_ZIP)} bytes, {len(zf.namelist())} entries)")
+    for info in zf.infolist():
+        print(f"  {info.filename:28s} mode={oct((info.external_attr >> 16) & 0o777)} size={info.file_size}")
