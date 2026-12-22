@@ -286,3 +286,11 @@ fn test_session_meta_allows_embedded_servicelogin_when_csrf_present() {
     assert!(parse_session_meta_from_html(302, html, true).is_err());
     assert!(parse_session_meta_from_html(200, "<html>no token</html>", true).is_err());
 }
+
+#[test]
+fn test_auto_best_prefers_auto_over_neon() {
+    let sample = r#"[[["wrb.fr","otAQ7b","[[[\"e6fa609c3fa255c0\",\"Neon\"],[\"56fdd199312815e2\",\"Helium\"],[\"8c46e95b1a07cecc\",\"Auto\"]]]"]]]"#;
+    let models = parse_models_from_batchexecute(sample);
+    let best = pick_model(&models, "auto-best").expect("auto-best");
+    assert_eq!(best.slug, "auto");
+}

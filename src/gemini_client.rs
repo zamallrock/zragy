@@ -58,6 +58,7 @@ fn curl_request(
 ) -> Result<(u16, String), ClientError> {
     let mut cfg = String::new();
     cfg.push_str(&format!("url = \"{}\"\n", curl_escape_cfg(url)));
+    cfg.push_str("http1.1\n");
     cfg.push_str("silent\n");
     cfg.push_str("show-error\n");
     cfg.push_str("compressed\n");
@@ -306,12 +307,12 @@ fn collect_models_recursive(val: &JsonValue, out: &mut Vec<ModelInfo>) {
 fn infer_tier(slug: &str) -> u32 {
     if slug.contains("carbon") || slug.contains("ultra") {
         90
-    } else if slug.contains("neon") || slug.contains("pro") {
-        70
-    } else if slug.contains("helium") || slug.contains("flash") {
-        50
     } else if slug == "auto" {
-        40
+        85
+    } else if slug.contains("helium") || slug.contains("flash") {
+        75
+    } else if slug.contains("neon") || slug.contains("pro") {
+        65
     } else {
         60
     }
@@ -349,6 +350,24 @@ pub fn build_model_header(model_id: &str) -> Option<String> {
 }
 
 pub fn send_chat(
+    cookie: &str,
+    message: &str,
+    model_id: &str,
+    conv_id: &str,
+    req_id: &str,
+    resp_id: &str,
+    context_prefix: &str,
+) -> Result<ChatReply, ClientError> {
+    let first = send_chat_once(cookie, message, model_id, conv_id, req_id, resp_id, context_prefix);
+    match first {
+        Err(ClientError::Network(ref m)) if !model_id.is_empty() && m.contains("timed out") => {
+            send_chat_once(cookie, message, "", conv_id, req_id, resp_id, context_prefix)
+        }
+        other => other,
+    }
+}
+
+fn send_chat_once(
     cookie: &str,
     message: &str,
     model_id: &str,
@@ -397,7 +416,7 @@ pub fn send_chat(
         Some(&body),
         Some("application/x-www-form-urlencoded;charset=UTF-8"),
         &extra_headers,
-        90,
+        35,
     )?;
     parse_stream_reply(&resp, conv_id, req_id, resp_id)
 }
