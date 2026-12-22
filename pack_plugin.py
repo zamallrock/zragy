@@ -16,18 +16,25 @@ FILES = [
     ("mcp_config.json", "mcp_config.json", 0o644),
     ("LICENSE", "LICENSE", 0o644),
     ("README.md", "README.md", 0o644),
-    ("skills/zragy/SKILL.md", "skills/zragy/SKILL.md", 0o644),
     ("rules/AGENTS.md", "rules/AGENTS.md", 0o644),
     (os.path.join(RELEASE_DIR, "zragy"), "bin/zragy", 0o755),
     (os.path.join(RELEASE_DIR, "zragy-hook"), "bin/zragy-hook", 0o755),
     (os.path.join(RELEASE_DIR, "zragy-mcp"), "bin/zragy-mcp", 0o755),
 ]
 
+skills_root = os.path.join(ROOT, "skills")
+for dp, dns, fns in os.walk(skills_root):
+    dns.sort()
+    for fn in sorted(fns):
+        full = os.path.join(dp, fn)
+        rel = os.path.relpath(full, ROOT).replace("\\", "/")
+        FILES.append((full, rel, 0o644))
+
 os.makedirs(DIST, exist_ok=True)
 tmp = OUT_ZIP + ".tmp"
 with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
     for src_rel, arc_name, mode in FILES:
-        src = os.path.join(ROOT, src_rel)
+        src = src_rel if os.path.isabs(src_rel) else os.path.join(ROOT, src_rel)
         if not os.path.isfile(src):
             raise SystemExit(f"Missing required file: {src}")
         zi = zipfile.ZipInfo(arc_name)
@@ -44,4 +51,4 @@ with zipfile.ZipFile(OUT_ZIP, "r") as zf:
         raise SystemExit(f"ZIP integrity check failed on {bad}")
     print(f"PACKED OK: {OUT_ZIP} ({os.path.getsize(OUT_ZIP)} bytes, {len(zf.namelist())} entries)")
     for info in zf.infolist():
-        print(f"  {info.filename:28s} mode={oct((info.external_attr >> 16) & 0o777)} size={info.file_size}")
+        print(f"  {info.filename:32s} mode={oct((info.external_attr >> 16) & 0o777)} size={info.file_size}")

@@ -293,4 +293,29 @@ fn test_auto_best_prefers_auto_over_neon() {
     let models = parse_models_from_batchexecute(sample);
     let best = pick_model(&models, "auto-best").expect("auto-best");
     assert_eq!(best.slug, "auto");
+
+    let sample_id = r#"[[["wrb.fr","otAQ7b","[[[\"e6fa609c3fa255c0\",\"Neon\"],[\"56fdd199312815e2\",\"Helium\"],[\"8c46e95b1a07cecc\",\"Otomatis\"]]]"]]]"#;
+    let models_id = parse_models_from_batchexecute(sample_id);
+    let best_id = pick_model(&models_id, "auto-best").expect("auto-best id");
+    assert_eq!(best_id.slug, "otomatis");
+}
+
+#[test]
+fn test_hyphen_status_and_reset_commands() {
+    let dir = temp_dir("hyphen-cmds");
+    let st_out = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"hc1","invocationNum":0,"lastUserInput":"/zragy-status"}"#,
+    );
+    assert!(st_out.contains("ZRagy Status"));
+    assert!(st_out.contains("terminate"));
+    assert!(!load_relay(&dir, "hc1", "auto-best").relay_enabled);
+
+    let rst_out = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"hc1","invocationNum":0,"lastUserInput":"/zragy-reset"}"#,
+    );
+    assert!(rst_out.contains("ZRagy reset"));
+    assert!(rst_out.contains("terminate"));
+    let _ = fs::remove_dir_all(&dir);
 }

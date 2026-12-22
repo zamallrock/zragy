@@ -101,7 +101,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             return hook_result(vec![system_step("", Some(msg))], true);
         }
 
-        if cmd == "/zragy" && rest.eq_ignore_ascii_case("status") {
+        if cmd == "/zragy-status" || (cmd == "/zragy" && rest.eq_ignore_ascii_case("status")) {
             let active_acc = pick_ready_account(&accounts, &cfg.active_account_id, now);
             let acc_label = active_acc
                 .map(|a| {
@@ -130,7 +130,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             return hook_result(vec![system_step("", Some(&md))], true);
         }
 
-        if cmd == "/zragy" && rest.eq_ignore_ascii_case("reset") {
+        if cmd == "/zragy-reset" || (cmd == "/zragy" && rest.eq_ignore_ascii_case("reset")) {
             state.gemini_conversation_id.clear();
             state.parent_request_id.clear();
             state.parent_response_id.clear();

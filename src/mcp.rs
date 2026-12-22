@@ -339,15 +339,31 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 let model_id = pick_model(&accounts[idx].available_models, &requested_model)
                     .map(|m| m.mode_id.clone())
                     .unwrap_or_default();
-                let res = send_chat(
+                let switched_account = !relay.account_email.is_empty()
+                    && !relay.account_email.eq_ignore_ascii_case(&accounts[idx].email);
+                let use_conv = if switched_account { "" } else { &relay.gemini_conversation_id };
+                let use_req = if switched_account { "" } else { &relay.parent_request_id };
+                let use_resp = if switched_account { "" } else { &relay.parent_response_id };
+                let mut res = send_chat(
                     &accounts[idx].cookie,
                     message,
                     &model_id,
-                    &relay.gemini_conversation_id,
-                    &relay.parent_request_id,
-                    &relay.parent_response_id,
+                    use_conv,
+                    use_req,
+                    use_resp,
                     context_prefix,
                 );
+                if matches!(res, Err(ClientError::Parse(_))) && !use_conv.is_empty() {
+                    res = send_chat(
+                        &accounts[idx].cookie,
+                        message,
+                        &model_id,
+                        "",
+                        "",
+                        "",
+                        context_prefix,
+                    );
+                }
                 match res {
                     Ok(reply) => {
                         let _ = record_usage(base, &mut accounts[idx], message.len(), reply.text.len());
