@@ -90,7 +90,6 @@ fn curl_request(
 ) -> Result<(u16, String), ClientError> {
     let mut cfg = String::new();
     cfg.push_str(&format!("url = \"{}\"\n", curl_escape_cfg(url)));
-    cfg.push_str("http1.1\n");
     cfg.push_str("silent\n");
     cfg.push_str("show-error\n");
     cfg.push_str("compressed\n");
@@ -513,7 +512,6 @@ pub fn upload_file(cookie: &str, file_path: &str) -> Result<UploadedFile, Client
     let mut cfg = String::new();
     cfg.push_str("url = \"https://push.clients6.google.com/upload/\"\n");
     cfg.push_str("request = \"POST\"\n");
-    cfg.push_str("http1.1\n");
     cfg.push_str("silent\n");
     cfg.push_str("show-error\n");
     cfg.push_str("compressed\n");

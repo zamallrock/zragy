@@ -238,25 +238,57 @@ pub fn http_get_local(port: u16, path: &str) -> Result<String, String> {
         .map_err(|e| format!("CDP HTTP write: {}", e))?;
 
     let mut buf = Vec::new();
-    stream
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("CDP HTTP read: {}", e))?;
+    let mut tmp = [0u8; 4096];
+    let mut header_end: Option<usize> = None;
+    let mut content_length: Option<usize> = None;
+    let mut is_chunked = false;
 
-    let header_end = buf
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "CDP HTTP response missing headers".to_string())?;
+    loop {
+        if header_end.is_none() {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let hdr_text = String::from_utf8_lossy(&buf[..pos]);
+                for line in hdr_text.lines() {
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(val) = lower.strip_prefix("content-length:") {
+                        content_length = val.trim().parse::<usize>().ok();
+                    } else if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+                        is_chunked = true;
+                    }
+                }
+                header_end = Some(pos);
+            }
+        }
+        if let Some(pos) = header_end {
+            let body = &buf[pos + 4..];
+            if let Some(cl) = content_length {
+                if body.len() >= cl {
+                    break;
+                }
+            } else if is_chunked && body.windows(5).any(|w| w == b"0\r\n\r\n") {
+                break;
+            }
+        }
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            Err(e) => return Err(format!("CDP HTTP read: {}", e)),
+        }
+        if buf.len() > 4 * 1024 * 1024 {
+            return Err("CDP HTTP response too large".to_string());
+        }
+    }
+
+    let header_end = header_end.ok_or_else(|| "CDP HTTP response missing headers".to_string())?;
     let headers = String::from_utf8_lossy(&buf[..header_end]);
     let status_line = headers.lines().next().unwrap_or("");
     if !status_line.contains(" 200") {
         return Err(format!("CDP HTTP {}: {}", path, status_line.trim()));
     }
     let body = &buf[header_end + 4..];
-    let is_chunked = headers
-        .lines()
-        .any(|l| l.to_ascii_lowercase().starts_with("transfer-encoding:") && l.to_ascii_lowercase().contains("chunked"));
     let decoded = if is_chunked {
         decode_chunked_body(body)?
+    } else if let Some(cl) = content_length {
+        body[..body.len().min(cl)].to_vec()
     } else {
         body.to_vec()
     };
