@@ -16,6 +16,15 @@
 
 ---
 
+## Why ZRagy?
+
+- **Save local Antigravity quota:** Offload daily chat, web research, image generation, video generation, and document/image analysis to your Gemini Web account without paid API keys.
+- **Two-way context handoff:** Discuss and plan in Gemini Web (bound 1-to-1 to your Antigravity conversation ID), then run `/zragy-off` when you need local file edits, builds, or tests so the local model continues with full context.
+- **Multi-account switching and failover:** Switch connected accounts cleanly (one tap with a green active dot on Android, or `zragy account use` on Desktop) with automatic HTTP `429` failover.
+- **Lightweight and modular:** Three small stripped Rust binaries linked only to `libc.so` and `libdl.so` on Linux/Android.
+
+---
+
 ## Install
 
 ### Antigravity Desktop (macOS, Linux; Windows via Git Bash / WSL)
@@ -42,15 +51,6 @@ The Android ARM64 Marketplace package is maintained separately in **[antigravity
 5. The active account shows a **green dot**. Tap any connected account row to switch instantly (with automatic HTTP `429` failover). Optional: enable **Aktif otomatis di chat baru** for Auto Mode.
 
 Advanced fallback: tap **Opsi lanjutan: Impor cookies.txt** in Settings.
-
----
-
-## Why ZRagy?
-
-- **Save local Antigravity quota:** Offload daily chat, web research, image generation, video generation, and document/image analysis to your Gemini Web account without paid API keys.
-- **Two-way context handoff:** Discuss and plan in Gemini Web (bound 1-to-1 to your Antigravity conversation ID), then run `/zragy-off` when you need local file edits, builds, or tests so the local model continues with full context.
-- **Multi-account switching and failover:** Switch connected accounts cleanly (one tap with a green active dot on Android, or `zragy account use` on Desktop) with automatic HTTP `429` failover.
-- **Lightweight and modular:** Three small stripped Rust binaries linked only to `libc.so` and `libdl.so` on Linux/Android.
 
 ---
 
