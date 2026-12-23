@@ -41,7 +41,7 @@ The Android ARM64 Marketplace package is maintained separately in **[antigravity
 4. Open **Settings > Application ZR > Gemini Web (ZRagy)** and tap **+ Tambah Akun Gemini Web** to sign in via the built-in WebView (automatic email detection, `0600` credential storage, and dynamic model slash sync).
 5. The active account shows a **green dot**. Tap any connected account row to switch instantly (with automatic HTTP `429` failover). Optional: enable **Aktif otomatis di chat baru** for Auto Mode.
 
-Advanced fallback: **Opsi lanjutan: Impor cookies.txt** in Settings, or `/zragy-login /path/to/cookies.txt` in chat.
+Advanced fallback: tap **Opsi lanjutan: Impor cookies.txt** in Settings.
 
 ---
 
@@ -81,11 +81,11 @@ Advanced fallback: **Opsi lanjutan: Impor cookies.txt** in Settings, or `/zragy-
 
 ## Slash Commands
 
-### Core Static Commands (7)
+### Core Static Commands (7 on Desktop, 6 on Android)
 | Command | Action |
 | :--- | :--- |
 | `/zragy` | Enable Gemini Web relay using `auto-best` (highest available tier). |
-| `/zragy-login` | Sign in on Desktop via an isolated browser window (or pass a `cookies.txt` path as fallback) and sync dynamic models. |
+| `/zragy-login` | **Desktop only.** Sign in via an isolated browser window (or pass a `cookies.txt` path) and sync dynamic models. (Android uses Settings WebView.) |
 | `/zragy-banana` | Lock the conversation to **Nano Banana 3** (`FEATURE_MODE_IMAGE_GENERATION = 14`) for image generation and editing. |
 | `/zragy-veo` | Lock the conversation to **Google Veo** (`FEATURE_MODE_VIDEO_GENERATION = 11`) for text-to-video and image-to-video. Alias: `/zragy-video`. |
 | `/zragy-off` | Turn off relay immediately and return to the local Antigravity model (keeps Gemini Web binding intact). |
