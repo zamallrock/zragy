@@ -49,20 +49,61 @@ Clean-room **Pure Rust** (`std`-only, zero external crates, Apache-2.0) plugin t
 2. Select **ZRagy** and tap **Install**.
 3. Open **Settings > Application ZR > Gemini Web (ZRagy)** to connect your account.
 
-### Option 2: Manual `.zip` Install (Android)
-1. Download or build `dist/zragy.zip`.
-2. Extract it into `/data/user/0/com.agy.zr/files/.gemini/config/plugins/zragy`.
-3. Ensure executable permissions on the binaries:
-   ```bash
-   chmod 755 /data/user/0/com.agy.zr/files/.gemini/config/plugins/zragy/bin/*
-   ```
-4. Enable `zragy` in your plugin config (`config.json`) and restart the app or reload plugins.
+### Option 2: Desktop via `agy plugin` CLI (Recommended for Desktop)
 
-### Option 3: Desktop Install
-1. Download or build `dist/zragy.zip`.
-2. Extract it into `~/.gemini/config/plugins/zragy` (or `~/.agents/plugins/zragy`).
-3. Ensure executable permissions on `bin/*` (`chmod 755 bin/*`).
-4. Import your Gemini Web cookies using `zragy account import-cookies <path> --email <you@gmail.com>` and run `zragy sync`.
+**A. Build native binaries and install via `agy plugin` (Linux / macOS):**
+```bash
+git clone https://github.com/zamallrock/zragy.git
+cd zragy
+cargo build --release
+python3 pack_plugin.py --stage dist/zragy-plugin
+agy plugin validate --strict ./dist/zragy-plugin
+agy plugin install ./dist/zragy-plugin
+agy plugin list
+```
+
+**B. Install directly from GitHub URL (`agy plugin install`):**
+```bash
+agy plugin install https://github.com/zamallrock/zragy
+cd ~/.gemini/config/plugins/zragy
+cargo build --release
+mkdir -p bin
+cp target/release/zragy target/release/zragy-hook target/release/zragy-mcp bin/
+chmod 755 bin/*
+```
+
+**C. Manage via CLI or interactive `agy` TUI:**
+```bash
+# CLI lifecycle commands
+agy plugin enable zragy
+agy plugin disable zragy
+agy plugin uninstall zragy
+
+# Or inside an interactive agy session:
+/plugin install ./dist/zragy-plugin
+/plugin enable zragy
+/plugin list
+```
+
+Notes for Desktop:
+- `agy plugin install` stages the plugin into `~/.gemini/config/plugins/zragy/` and automatically syncs with both **Antigravity CLI** and **Antigravity Desktop App**.
+- `dist/zragy.zip` built on Android contains `aarch64-linux-android` binaries, so Desktop users (Linux x86_64/ARM64, macOS Apple Silicon/Intel) compile native binaries in seconds with `cargo build --release` (zero external crates).
+- After installation, connect your Gemini Web account via `~/.gemini/config/plugins/zragy/bin/zragy account import-cookies /path/to/cookies.txt --email you@gmail.com` and run `~/.gemini/config/plugins/zragy/bin/zragy sync`.
+
+### Option 3: Manual `.zip` Install (Android & Desktop)
+- **Android:**
+  1. Download or build `dist/zragy.zip`.
+  2. Extract it into `/data/user/0/com.agy.zr/files/.gemini/config/plugins/zragy`.
+  3. Set executable permissions on the binaries:
+     ```bash
+     chmod 755 /data/user/0/com.agy.zr/files/.gemini/config/plugins/zragy/bin/*
+     ```
+  4. Enable `zragy` in your plugin config (`config.json`) and restart the app or reload plugins.
+- **Desktop:**
+  1. Download or build `dist/zragy.zip` (built for your Desktop OS/arch).
+  2. Extract it into `~/.gemini/config/plugins/zragy` (or `~/.agents/plugins/zragy`).
+  3. Set executable permissions on `bin/*` (`chmod 755 bin/*`).
+  4. Import your Gemini Web cookies using `zragy account import-cookies <path> --email <you@gmail.com>` and run `zragy sync`.
 
 ### Option 4: Build from Source
 Requirements: Rust toolchain (`rustc` / `cargo`), Python 3, and `curl`. Zero external crates are needed.
@@ -76,10 +117,11 @@ cd zragy
 
 cargo test
 cargo build --release
-python3 pack_plugin.py
+python3 pack_plugin.py                         # creates dist/zragy.zip
+python3 pack_plugin.py --stage dist/zragy-plugin  # creates Desktop directory for 'agy plugin install'
 ```
 
-The packaged plugin archive will be created at `dist/zragy.zip`.
+The packaged plugin archive is created at `dist/zragy.zip`, and the staged directory (when `--stage` is passed) is ready for `agy plugin install ./dist/zragy-plugin`.
 
 ---
 
