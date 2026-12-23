@@ -47,7 +47,7 @@ The Android ARM64 Marketplace package is maintained separately in **[antigravity
 1. Open **Antigravity ZR** on Android.
 2. Go to **Plugins > Marketplace > Built for Antigravity ZR**.
 3. Tap **Add** on **ZRagy** (precompiled native ARM64 binaries, zero extra Termux downloads).
-4. Open **Settings > Application ZR > Gemini Web (ZRagy)** and tap **+ Tambah Akun Gemini Web** to sign in via the built-in WebView (automatic email detection, `0600` credential storage, and dynamic model slash sync).
+4. Open **Settings > Application ZR > ZRagy (Gemini Web)** and tap **+ Tambah Akun Gemini Web** to sign in via the built-in WebView (automatic email detection, `0600` credential storage, and dynamic model slash sync).
 5. The active account shows a **green dot**. Tap any connected account row to switch instantly (with automatic HTTP `429` failover). Optional: enable **Aktif otomatis di chat baru** for Auto Mode.
 
 Advanced fallback: tap **Opsi lanjutan: Impor cookies.txt** in Settings.
@@ -181,6 +181,10 @@ Pass `--stage dist/zragy-plugin` to `pack_plugin.py` if you want an unpacked dir
 
 ## Security & Privacy
 
+- **Conversations are recorded in Gemini Web:** Every prompt, response, uploaded file, and generated image/video sent while ZRagy is active is saved in your signed-in Google account's **Gemini Web history** (`https://gemini.google.com/app`, bound 1-to-1 to `c_xxx` threads) and is governed by your Google **Gemini Apps Activity** settings. Avoid sending confidential secrets through Gemini Web.
+- **Sensitive file upload protection:** `upload_file` resolves symlinks and automatically blocks sensitive credential/key files (`.env`, `.netrc`, `hosts.yml`, `cookies.txt`, `.keystore`, `.jks`, `.pem`, `.key`, `.pass`, `.kdbx`, `~/.config/zragy/`, `~/.ssh/`, `~/.keys/`, etc.) before upload.
+- **Strict Google HTTPS media downloads:** Generated image and Veo video downloads accept only verified `https://` Google domains (`googleusercontent.com`, `google.com`, `gstatic.com`) with HTTPS-only redirects (`max-redirs = 5`).
+- **Unofficial web session notice:** ZRagy uses your Gemini Web browser session (with automatic `RotateCookies` refresh) rather than a paid official API. Use interactively at normal pace and follow Google's Terms of Service.
 - **Zero external Rust crates:** Built strictly with the Rust standard library.
 - **Strict file permissions:** All config, account, and relay directories use `0700`; files use `0600` with atomic writes and symlink overwrite protection.
 - **No cookie leakage in process arguments:** Cookies are sent to `curl` exclusively through stdin (`--config -`) and never exposed in `ps` / argv.
