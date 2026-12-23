@@ -24,6 +24,7 @@ def collect_files():
         ("README.md", "README.md", 0o644),
         ("assets/logo.png", "assets/logo.png", 0o644),
         ("rules/AGENTS.md", "rules/AGENTS.md", 0o644),
+        ("scripts/zragy-run.sh", "scripts/zragy-run.sh", 0o755),
         (os.path.join(RELEASE_DIR, f"zragy{EXE_SUFFIX}"), f"bin/zragy{EXE_SUFFIX}", 0o755),
         (os.path.join(RELEASE_DIR, f"zragy-hook{EXE_SUFFIX}"), f"bin/zragy-hook{EXE_SUFFIX}", 0o755),
         (os.path.join(RELEASE_DIR, f"zragy-mcp{EXE_SUFFIX}"), f"bin/zragy-mcp{EXE_SUFFIX}", 0o755),

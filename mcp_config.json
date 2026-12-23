@@ -4,7 +4,7 @@
       "command": "sh",
       "args": [
         "-c",
-        "H=\"${HOME:-/data/user/0/com.agy.zr/files}\"; for b in \"${PLUGIN_ROOT:-}/bin/zragy-mcp\" \"$H/.gemini/config/plugins/zragy/bin/zragy-mcp\" \"$H/.agents/plugins/zragy/bin/zragy-mcp\"; do [ -x \"$b\" ] && exec \"$b\" \"$@\"; done; exit 1",
+        "H=\"${HOME:-/data/user/0/com.agy.zr/files}\"; for d in \"${PLUGIN_ROOT:-}\" \"$H/.gemini/config/plugins/zragy\" \"$H/.agents/plugins/zragy\"; do [ -f \"$d/scripts/zragy-run.sh\" ] && exec sh \"$d/scripts/zragy-run.sh\" zragy-mcp \"$@\"; [ -x \"$d/bin/zragy-mcp\" ] && exec \"$d/bin/zragy-mcp\" \"$@\"; done; exit 1",
         "zragy-mcp"
       ]
     }

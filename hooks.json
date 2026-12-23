@@ -3,7 +3,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "./bin/zragy-hook",
+        "command": "sh ./scripts/zragy-run.sh zragy-hook",
         "timeout": 5
       }
     ]
