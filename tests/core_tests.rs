@@ -1010,3 +1010,30 @@ fn test_allowed_google_media_url_strict_validation() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_hook_instructions_always_specify_zragy_zragy_server_name() {
+    let dir = temp_dir("server-name");
+    for (conv, input) in [
+        ("sn1", "/zragy halo"),
+        ("sn2", "/zragy-banana logo ZR"),
+        ("sn3", "/zragy-veo roket ungu"),
+        ("sn4", "/zragy-login"),
+    ] {
+        let out = handle_pre_invocation(
+            &dir,
+            &format!(
+                r#"{{"conversationId":"{}","invocationNum":0,"lastUserInput":"{}"}}"#,
+                conv, input
+            ),
+        );
+        assert!(out.contains("zragy_zragy"), "missing zragy_zragy for {}: {}", input, out);
+    }
+    // Follow-up message while relay is enabled must also specify zragy_zragy
+    let follow = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"sn1","invocationNum":0,"lastUserInput":"apa kabar"}"#,
+    );
+    assert!(follow.contains("zragy_zragy"), "missing zragy_zragy on follow-up: {}", follow);
+    let _ = fs::remove_dir_all(&dir);
+}

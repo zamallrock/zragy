@@ -227,10 +227,10 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                 rest[5..].trim()
             };
             let call_note = if cookies_arg.is_empty() {
-                "Panggil MCP `zragy_account` dengan `{\"action\": \"login\"}` sekarang (tanpa mengubah status relay atau model aktif). Sampaikan email akun yang berhasil terhubung dan jumlah model tersinkron. Jika berjalan di Android headless, arahkan user ke **Settings > Application ZR > Gemini Web (ZRagy)**. DILARANG menampilkan nilai cookie.".to_string()
+                "Panggil MCP `zragy_account` (`ServerName: \"zragy_zragy\"`, bukan `\"zragy\"`) dengan `{\"action\": \"login\"}` sekarang (tanpa mengubah status relay atau model aktif). Sampaikan email akun yang berhasil terhubung dan jumlah model tersinkron. Jika berjalan di Android headless, arahkan user ke **Settings > Application ZR > ZRagy (Gemini Web)**. DILARANG menampilkan nilai cookie.".to_string()
             } else {
                 format!(
-                    "Panggil MCP `zragy_account` dengan `{{\"action\": \"login\", \"cookies_path\": \"{}\"}}` sekarang (tanpa mengubah status relay atau model aktif). Sampaikan email akun yang berhasil terhubung dan jumlah model tersinkron. DILARANG menampilkan nilai cookie.",
+                    "Panggil MCP `zragy_account` (`ServerName: \"zragy_zragy\"`, bukan `\"zragy\"`) dengan `{{\"action\": \"login\", \"cookies_path\": \"{}\"}}` sekarang (tanpa mengubah status relay atau model aktif). Sampaikan email akun yang berhasil terhubung dan jumlah model tersinkron. DILARANG menampilkan nilai cookie.",
                     cookies_arg.replace('\\', "\\\\").replace('"', "\\\"")
                 )
             };
@@ -270,30 +270,30 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
         };
         let prompt_note = if is_veo {
             if rest.is_empty() {
-                "Mode ZRagy Google Veo terkunci (`FEATURE_MODE_VIDEO_GENERATION = 11`). Sampaikan ke user bahwa mode buat video Veo aktif, atau teruskan prompt video berikutnya ke subagent `flash_lite` -> MCP `zragy_generate_video`.".to_string()
+                "Mode ZRagy Google Veo terkunci (`FEATURE_MODE_VIDEO_GENERATION = 11`). Sampaikan ke user bahwa mode buat video Veo aktif, atau teruskan prompt video berikutnya ke subagent `flash_lite` -> MCP `zragy_generate_video` (`ServerName: \"zragy_zragy\"`, bukan `\"zragy\"`).".to_string()
             } else {
                 format!(
-                    "Mode ZRagy Google Veo terkunci (`FEATURE_MODE_VIDEO_GENERATION = 11`). Delegasikan pesan user ke subagent `flash_lite` -> MCP `zragy_generate_video` (`prompt=\"<pesan user>\"`, `session_key=\"{}\"`). Jika user melampirkan gambar referensi, sertakan di parameter `files: [\"...\"]`. Tampilkan link file video `.mp4` hasil ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.",
+                    "Mode ZRagy Google Veo terkunci (`FEATURE_MODE_VIDEO_GENERATION = 11`). Delegasikan pesan user ke subagent `flash_lite` -> MCP `zragy_generate_video` (`ServerName: \"zragy_zragy\"`, bukan `\"zragy\"`; `prompt=\"<pesan user>\"`, `session_key=\"{}\"`). Jika user melampirkan gambar referensi, sertakan di parameter `files: [\"...\"]`. Tampilkan link file video `.mp4` hasil ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.",
                     state.session_key
                 )
             }
         } else if is_banana {
             if rest.is_empty() {
-                "Mode ZRagy Nano Banana 3 terkunci (`FEATURE_MODE_IMAGE_GENERATION = 14`). Sampaikan ke user bahwa mode buat/edit gambar Nano Banana aktif, atau teruskan prompt gambar berikutnya ke subagent `flash_lite` -> MCP `zragy_generate_image` (DILARANG memakai `image-generator` lokal).".to_string()
+                "Mode ZRagy Nano Banana 3 terkunci (`FEATURE_MODE_IMAGE_GENERATION = 14`). Sampaikan ke user bahwa mode buat/edit gambar Nano Banana aktif, atau teruskan prompt gambar berikutnya ke subagent `flash_lite` -> MCP `zragy_generate_image` (`ServerName: \"zragy_zragy\"`, bukan `\"zragy\"`; DILARANG memakai `image-generator` lokal).".to_string()
             } else {
                 format!(
-                    "Mode ZRagy Nano Banana 3 terkunci (`FEATURE_MODE_IMAGE_GENERATION = 14`). Delegasikan pesan user ke subagent `flash_lite` -> MCP `zragy_generate_image` (`prompt=\"<pesan user>\"`, `session_key=\"{}\"`). Jika user melampirkan gambar referensi, sertakan di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal. Tampilkan link file gambar hasil ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.",
+                    "Mode ZRagy Nano Banana 3 terkunci (`FEATURE_MODE_IMAGE_GENERATION = 14`). Delegasikan pesan user ke subagent `flash_lite` -> MCP `zragy_generate_image` (`ServerName: \"zragy_zragy\"`, bukan `\"zragy\"`; `prompt=\"<pesan user>\"`, `session_key=\"{}\"`). Jika user melampirkan gambar referensi, sertakan di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal. Tampilkan link file gambar hasil ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.",
                     state.session_key
                 )
             }
         } else if rest.is_empty() {
             format!(
-                "ZRagy aktif (model `{}`). Sampaikan ke user bahwa mode ZRagy sudah aktif, atau teruskan pesan berikutnya ke subagent `flash_lite` -> MCP `zragy_relay_chat` (`zragy_generate_image` untuk gambar/logo, `zragy_generate_video` untuk video Veo).{}",
+                "ZRagy aktif (model `{}`). Sampaikan ke user bahwa mode ZRagy sudah aktif, atau teruskan pesan berikutnya ke subagent `flash_lite` -> MCP `ServerName: \"zragy_zragy\"` (bukan `\"zragy\"`) tool `zragy_relay_chat` (`zragy_generate_image` untuk gambar/logo, `zragy_generate_video` untuk video Veo).{}",
                 requested_model, sync_hint
             )
         } else {
             format!(
-                "ZRagy aktif (model `{}`). Saat mode ZRagy aktif, SEMUA fitur Gemini diteruskan ke subagent `flash_lite`: untuk buat/edit gambar/logo WAJIB panggil MCP `zragy_generate_image` (Nano Banana 3 terkunci); untuk buat video panggil MCP `zragy_generate_video` (Google Veo terkunci); untuk chat/analisis foto/screenshot/PDF/file/web search/riset/kode panggil MCP `zragy_relay_chat` (`session_key=\"{}\"`, `message=\"<pesan user>\"`, `model=\"{}\"`). Jika user melampirkan gambar/file di chat, teruskan path-nya di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal atau `search_web` lokal saat ZRagy aktif. Jika hasil mengembalikan file gambar/video lokal, tampilkan link file-nya ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.{}",
+                "ZRagy aktif (model `{}`). Saat mode ZRagy aktif, SEMUA fitur Gemini diteruskan ke subagent `flash_lite` menggunakan `ServerName: \"zragy_zragy\"` (bukan `\"zragy\"`): untuk buat/edit gambar/logo WAJIB panggil MCP `zragy_generate_image` (Nano Banana 3 terkunci); untuk buat video panggil MCP `zragy_generate_video` (Google Veo terkunci); untuk chat/analisis foto/screenshot/PDF/file/web search/riset/kode panggil MCP `zragy_relay_chat` (`session_key=\"{}\"`, `message=\"<pesan user>\"`, `model=\"{}\"`). Jika user melampirkan gambar/file di chat, teruskan path-nya di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal atau `search_web` lokal saat ZRagy aktif. Jika hasil mengembalikan file gambar/video lokal, tampilkan link file-nya ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.{}",
                 requested_model, state.session_key, requested_model, sync_hint
             )
         };
@@ -330,17 +330,17 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
         };
         let instr = if state.model == "veo" {
             format!(
-                "Mode ZRagy Google Veo terkunci (`FEATURE_MODE_VIDEO_GENERATION = 11`). Delegasikan pesan user ke subagent `flash_lite` -> MCP `zragy_generate_video` (`prompt=\"<pesan user>\"`, `session_key=\"{}\"`). Jika user melampirkan gambar referensi, sertakan di parameter `files: [\"...\"]`. Tampilkan link file video `.mp4` hasil ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.",
+                "Mode ZRagy Google Veo terkunci (`FEATURE_MODE_VIDEO_GENERATION = 11`). Delegasikan pesan user ke subagent `flash_lite` -> MCP `zragy_generate_video` (`ServerName: \"zragy_zragy\"`, bukan `\"zragy\"`; `prompt=\"<pesan user>\"`, `session_key=\"{}\"`). Jika user melampirkan gambar referensi, sertakan di parameter `files: [\"...\"]`. Tampilkan link file video `.mp4` hasil ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.",
                 state.session_key
             )
         } else if state.model == "banana" {
             format!(
-                "Mode ZRagy Nano Banana 3 terkunci (`FEATURE_MODE_IMAGE_GENERATION = 14`). Delegasikan pesan user ke subagent `flash_lite` -> MCP `zragy_generate_image` (`prompt=\"<pesan user>\"`, `session_key=\"{}\"`). Jika user melampirkan gambar referensi, sertakan di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal. Tampilkan link file gambar hasil ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.",
+                "Mode ZRagy Nano Banana 3 terkunci (`FEATURE_MODE_IMAGE_GENERATION = 14`). Delegasikan pesan user ke subagent `flash_lite` -> MCP `zragy_generate_image` (`ServerName: \"zragy_zragy\"`, bukan `\"zragy\"`; `prompt=\"<pesan user>\"`, `session_key=\"{}\"`). Jika user melampirkan gambar referensi, sertakan di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal. Tampilkan link file gambar hasil ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.",
                 state.session_key
             )
         } else {
             format!(
-                "Mode ZRagy aktif (model `{}`). Saat mode ZRagy aktif, SEMUA fitur Gemini diteruskan ke subagent `flash_lite`: untuk buat/edit gambar/logo WAJIB panggil MCP `zragy_generate_image` (Nano Banana 3 terkunci); untuk buat video panggil MCP `zragy_generate_video` (Google Veo terkunci); untuk chat/analisis foto/screenshot/PDF/file/web search/riset/kode panggil MCP `zragy_relay_chat` (`session_key=\"{}\"`, `message=\"<pesan user>\"`, `model=\"{}\"`). Jika user melampirkan gambar/file di chat, teruskan path-nya di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal atau `search_web` lokal saat ZRagy aktif. Jika hasil mengembalikan file gambar/video lokal, tampilkan link file-nya ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.{}",
+                "Mode ZRagy aktif (model `{}`). Saat mode ZRagy aktif, SEMUA fitur Gemini diteruskan ke subagent `flash_lite` menggunakan `ServerName: \"zragy_zragy\"` (bukan `\"zragy\"`): untuk buat/edit gambar/logo WAJIB panggil MCP `zragy_generate_image` (Nano Banana 3 terkunci); untuk buat video panggil MCP `zragy_generate_video` (Google Veo terkunci); untuk chat/analisis foto/screenshot/PDF/file/web search/riset/kode panggil MCP `zragy_relay_chat` (`session_key=\"{}\"`, `message=\"<pesan user>\"`, `model=\"{}\"`). Jika user melampirkan gambar/file di chat, teruskan path-nya di parameter `files: [\"...\"]`. DILARANG memakai `image-generator` lokal atau `search_web` lokal saat ZRagy aktif. Jika hasil mengembalikan file gambar/video lokal, tampilkan link file-nya ke user. Jika gagal/timeout, jangan ulangi panggilan — langsung kembalikan error ke parent.{}",
                 state.model, state.session_key, state.model, sync_hint
             )
         };
