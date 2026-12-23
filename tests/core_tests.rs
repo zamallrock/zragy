@@ -691,3 +691,148 @@ fn test_zragy_veo_and_video_alias_lock() {
     assert_eq!(load_relay(&dir, "v2", "auto-best").model, "veo");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_cdp_rejects_non_loopback_ws_url() {
+    use zragy::desktop_login::validate_loopback_ws_url;
+    assert_eq!(
+        validate_loopback_ws_url("ws://127.0.0.1:9222/devtools/browser/abc").unwrap(),
+        (9222, "/devtools/browser/abc".to_string())
+    );
+    assert_eq!(
+        validate_loopback_ws_url("ws://localhost:12345/page/1").unwrap(),
+        (12345, "/page/1".to_string())
+    );
+    assert!(validate_loopback_ws_url("ws://evil.com:9222/devtools/browser/abc").is_err());
+    assert!(validate_loopback_ws_url("wss://127.0.0.1:9222/devtools/browser/abc").is_err());
+    assert!(validate_loopback_ws_url("http://127.0.0.1:9222/json").is_err());
+    assert!(validate_loopback_ws_url("ws://127.0.0.1:0/x").is_err());
+}
+
+#[test]
+fn test_ws_frame_encode_decode_sizes_and_masking() {
+    use std::io::Cursor;
+    use zragy::desktop_login::{encode_ws_client_text_frame, read_ws_frame};
+
+    for size in [0usize, 50, 300, 70_000] {
+        let payload: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        let frame = encode_ws_client_text_frame(&payload, [0x12, 0x34, 0x56, 0x78]);
+        let mut cursor = Cursor::new(frame);
+        let (opcode, fin, decoded) = read_ws_frame(&mut cursor).expect("decode ws frame");
+        assert_eq!(opcode, 0x1);
+        assert!(fin);
+        assert_eq!(decoded, payload);
+    }
+}
+
+#[test]
+fn test_cdp_websocket_client_mock_server_and_cookie_extraction() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+    use zragy::desktop_login::{fetch_google_cookies_via_cdp, is_gemini_app_loaded, read_ws_frame};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock cdp");
+    let port = listener.local_addr().unwrap().port();
+
+    let server = thread::spawn(move || {
+        // Serve 3 requests: /json, /json/version, WS /devtools/browser/test
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).expect("read req");
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let first = req.lines().next().unwrap_or("");
+            if first.starts_with("GET /json/version ") {
+                let body = format!(
+                    r#"{{"Browser":"MockChrome/130","webSocketDebuggerUrl":"ws://127.0.0.1:{}/devtools/browser/test"}}"#,
+                    port
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            } else if first.starts_with("GET /json ") {
+                let body = r#"[{"type":"page","url":"https://gemini.google.com/app","webSocketDebuggerUrl":"ws://127.0.0.1:1/unused"}]"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            } else if first.starts_with("GET /devtools/browser/test ") {
+                let upgrade = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: mock==\r\n\r\n";
+                stream.write_all(upgrade.as_bytes()).unwrap();
+                let (_op, _fin, req_payload) = read_ws_frame(&mut stream).expect("read client ws");
+                let req_txt = String::from_utf8_lossy(&req_payload);
+                assert!(req_txt.contains("Storage.getCookies"));
+
+                // Send an unsolicited CDP event first to verify client ignores non-matching id.
+                let evt = br#"{"method":"Target.attachedToTarget","params":{}}"#;
+                let mut f_evt = vec![0x81, evt.len() as u8];
+                f_evt.extend_from_slice(evt);
+                stream.write_all(&f_evt).unwrap();
+
+                // Send actual Storage.getCookies response with >126 bytes (16-bit length header).
+                let res_json = r#"{"id":1,"result":{"cookies":[{"name":"__Secure-1PSID","value":"FAKE_SESSION_TOKEN_VALUE_1234567890","domain":".google.com"},{"name":"__Secure-1PSIDTS","value":"ts_value_999","domain":"gemini.google.com"},{"name":"DECOY","value":"nope","domain":"example.com"}]}}"#;
+                let mut f_res = vec![0x81, 126];
+                f_res.extend_from_slice(&(res_json.len() as u16).to_be_bytes());
+                f_res.extend_from_slice(res_json.as_bytes());
+                stream.write_all(&f_res).unwrap();
+            }
+        }
+    });
+
+    assert!(is_gemini_app_loaded(port));
+    let (cookie, has_session) = fetch_google_cookies_via_cdp(port).expect("fetch cookies via cdp");
+    assert!(has_session);
+    assert!(cookie.contains("__Secure-1PSID=FAKE_SESSION_TOKEN_VALUE_1234567890"));
+    assert!(cookie.contains("__Secure-1PSIDTS=ts_value_999"));
+    assert!(!cookie.contains("DECOY=nope"));
+    server.join().unwrap();
+}
+
+#[test]
+fn test_zragy_login_slash_command_hook_routing() {
+    let dir = temp_dir("login-slash");
+    let out1 = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"l1","invocationNum":0,"lastUserInput":"/zragy-login"}"#,
+    );
+    assert!(out1.contains("zragy_account"));
+    assert!(out1.contains(r#"\"action\": \"login\""#));
+    assert!(!out1.contains(r#""terminationBehavior":"terminate""#));
+    assert!(!load_relay(&dir, "l1", "auto-best").relay_enabled);
+
+    let out2 = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"l2","invocationNum":0,"lastUserInput":"/zragy login /tmp/cookies.txt"}"#,
+    );
+    assert!(out2.contains("cookies_path"));
+    assert!(out2.contains("/tmp/cookies.txt"));
+    assert!(!load_relay(&dir, "l2", "auto-best").relay_enabled);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_core_static_skills_preserves_zragy_login() {
+    let dir = temp_dir("static-login");
+    let skills_root = dir.join("skills");
+    fs::create_dir_all(skills_root.join("zragy-login")).unwrap();
+    fs::write(skills_root.join("zragy-login").join("SKILL.md"), "---\nname: zragy-login\ndescription: login\n---\n").unwrap();
+    let _ = zragy::storage::sync_dynamic_model_skills(&dir, Some(&skills_root)).unwrap();
+    assert!(skills_root.join("zragy-login").join("SKILL.md").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_mcp_account_login_cookies_fallback_invalid_path() {
+    let dir = temp_dir("mcp-login-err");
+    let line = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"zragy_account","arguments":{"action":"login","cookies_path":"/nonexistent/zragy-missing-cookies.txt"}}}"#;
+    let resp = handle_rpc_line(&dir, line).expect("rpc resp");
+    assert!(resp.contains(r#""isError":true"#));
+    assert!(resp.contains("failed to read"));
+    let _ = fs::remove_dir_all(&dir);
+}

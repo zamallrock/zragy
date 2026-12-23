@@ -26,12 +26,13 @@ agy plugin install https://github.com/zamallrock/zragy
 
 On first run, ZRagy automatically fetches the prebuilt native binary for your OS/CPU (or compiles locally via `cargo` if available, zero external crates).
 
-Then connect your Gemini Web account:
+Then sign in directly from chat with `/zragy-login` (opens an isolated Chrome/Chromium/Edge/Brave window, captures your session automatically, and syncs models) or run:
 
 ```bash
-~/.config/zragy/bin/zragy account import-cookies /path/to/cookies.txt --email you@gmail.com
-~/.config/zragy/bin/zragy sync
+~/.config/zragy/bin/zragy login
 ```
+
+Headless/SSH fallback: `/zragy-login /path/to/cookies.txt` or `~/.config/zragy/bin/zragy login --cookies /path/to/cookies.txt`.
 
 ### Antigravity ZR (Android)
 
@@ -80,10 +81,11 @@ The Android ARM64 Marketplace package is maintained separately in **[antigravity
 
 ## Slash Commands
 
-### Core Static Commands (6)
+### Core Static Commands (7)
 | Command | Action |
 | :--- | :--- |
 | `/zragy` | Enable Gemini Web relay using `auto-best` (highest available tier). |
+| `/zragy-login` | Sign in on Desktop via an isolated browser window (or pass a `cookies.txt` path as fallback) and sync dynamic models. |
 | `/zragy-banana` | Lock the conversation to **Nano Banana 3** (`FEATURE_MODE_IMAGE_GENERATION = 14`) for image generation and editing. |
 | `/zragy-veo` | Lock the conversation to **Google Veo** (`FEATURE_MODE_VIDEO_GENERATION = 11`) for text-to-video and image-to-video. Alias: `/zragy-video`. |
 | `/zragy-off` | Turn off relay immediately and return to the local Antigravity model (keeps Gemini Web binding intact). |
@@ -106,7 +108,7 @@ All model slash commands (`/zragy-<slug>`) are generated dynamically from the cu
 | `zragy_generate_video` | Generate videos with locked **Google Veo** (`prompt`, optional `files` for image-to-video, optional `conversation_id` to poll/download, `wait_secs`). |
 | `zragy_history` | List recent Gemini Web chats (`list`), read a thread (`read`), or bind the active session to a `c_xxx` ID (`bind`). |
 | `zragy_model` | List synced models (`list`), set default model (`set`), or refresh models and dynamic slash skills (`sync`). |
-| `zragy_account` | List (`list`), switch active account (`use`), or remove an account (`remove`). |
+| `zragy_account` | List (`list`), switch active account (`use`), remove (`remove`), or sign in automatically on Desktop (`login`, with optional `cookies_path`). |
 | `zragy_status` | Return JSON status summary for the current session. |
 | `zragy_task_start` | Run a standalone Gemini Web query without toggling the active chat relay. |
 | `zragy_task_status` | Check binding metadata for a standalone session key. |
@@ -118,6 +120,8 @@ All model slash commands (`/zragy-<slug>`) are generated dynamically from the cu
 ```bash
 zragy version
 zragy status
+zragy login
+zragy login --cookies /path/to/cookies.txt --email you@gmail.com
 zragy sync
 zragy sync-skills
 

@@ -565,6 +565,7 @@ pub fn parse_netscape_cookies_txt(raw: &str) -> Result<String, String> {
 const CORE_STATIC_SKILLS: &[&str] = &[
     "zragy",
     "zragy-banana",
+    "zragy-login",
     "zragy-veo",
     "zragy-off",
     "zragy-reset",

@@ -3,6 +3,7 @@
 use std::env;
 use std::fs;
 use std::process;
+use zragy::desktop_login::{desktop_browser_login, import_cookies_and_sync};
 use zragy::gemini_client::{
     list_remote_chats, pick_model, poll_and_download_video, read_remote_chat, send_chat,
     start_video_generation, sync_models, FEATURE_MODE_NANO_BANANA,
@@ -19,6 +20,7 @@ fn usage() {
          Usage:\n\
            zragy version\n\
            zragy status\n\
+           zragy login [--timeout <secs>] [--cookies <path>] [--email <email>]\n\
            zragy sync\n\
            zragy sync-skills\n\
            zragy chat [--file <path>]... <prompt>\n\
@@ -65,6 +67,60 @@ fn main() {
                 );
             } else {
                 println!("active: (none)");
+            }
+        }
+        "login" => {
+            let mut timeout_secs: u64 = 240;
+            let mut cookies_path = String::new();
+            let mut email = String::new();
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--timeout" if i + 1 < args.len() => {
+                        timeout_secs = args[i + 1].parse().unwrap_or(240);
+                        i += 2;
+                    }
+                    "--cookies" if i + 1 < args.len() => {
+                        cookies_path = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "--email" if i + 1 < args.len() => {
+                        email = args[i + 1].trim().to_ascii_lowercase();
+                        i += 2;
+                    }
+                    other => {
+                        if cookies_path.is_empty() && !other.starts_with('-') {
+                            cookies_path = other.to_string();
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            let res = if !cookies_path.is_empty() {
+                let email_opt = if email.is_empty() {
+                    None
+                } else {
+                    Some(email.as_str())
+                };
+                import_cookies_and_sync(&base, &cookies_path, email_opt)
+            } else {
+                desktop_browser_login(&base, timeout_secs)
+            };
+            match res {
+                Ok(outcome) => {
+                    println!(
+                        "logged_in: {} (id={}, models={}, skills={}, method={})",
+                        outcome.email,
+                        outcome.account_id,
+                        outcome.models_count,
+                        outcome.skills_synced,
+                        outcome.method
+                    );
+                }
+                Err(e) => {
+                    eprintln!("login failed: {}", e);
+                    process::exit(1);
+                }
             }
         }
         "sync" => {

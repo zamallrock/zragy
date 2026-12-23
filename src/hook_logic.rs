@@ -216,6 +216,27 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             );
         }
 
+        if cmd == "/zragy-login"
+            || (cmd == "/zragy"
+                && (rest.eq_ignore_ascii_case("login")
+                    || rest.to_ascii_lowercase().starts_with("login ")))
+        {
+            let cookies_arg = if cmd == "/zragy-login" {
+                rest.trim()
+            } else {
+                rest[5..].trim()
+            };
+            let call_note = if cookies_arg.is_empty() {
+                "Panggil MCP `zragy_account` dengan `{\"action\": \"login\"}` sekarang (tanpa mengubah status relay atau model aktif). Sampaikan email akun yang berhasil terhubung dan jumlah model tersinkron. Jika berjalan di Android headless, arahkan user ke **Settings > Application ZR > Gemini Web (ZRagy)**. DILARANG menampilkan nilai cookie.".to_string()
+            } else {
+                format!(
+                    "Panggil MCP `zragy_account` dengan `{{\"action\": \"login\", \"cookies_path\": \"{}\"}}` sekarang (tanpa mengubah status relay atau model aktif). Sampaikan email akun yang berhasil terhubung dan jumlah model tersinkron. DILARANG menampilkan nilai cookie.",
+                    cookies_arg.replace('\\', "\\\\").replace('"', "\\\"")
+                )
+            };
+            return hook_result(vec![system_step(&call_note, None)], false);
+        }
+
         // Activate /zragy or /zragy-<slug>.
         let requested_model = if let Some(slug) = cmd.strip_prefix("/zragy-") {
             match slug.to_ascii_lowercase().as_str() {

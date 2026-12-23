@@ -1,5 +1,6 @@
 // Clean-room JSON-RPC 2.0 MCP stdio server for ZRagy (zero external crates).
 
+use crate::desktop_login::{desktop_browser_login, import_cookies_and_sync};
 use crate::gemini_client::{
     list_remote_chats, parse_feature_mode, pick_model, poll_and_download_video, read_remote_chat,
     send_chat, start_video_generation, sync_models, ClientError, FEATURE_MODE_NANO_BANANA,
@@ -89,10 +90,12 @@ fn list_tools_result() -> JsonValue {
             ),
             tool_def(
                 "zragy_account",
-                "List, switch, or remove connected Gemini Web accounts.",
+                "List, switch, remove, or log in to connected Gemini Web accounts (action: list, use, remove, login). On Desktop, action=login opens an isolated Chromium/Chrome/Edge/Brave window to sign in automatically, or imports a Netscape cookies.txt when cookies_path is provided.",
                 obj(vec![
                     ("action", obj(vec![("type", JsonValue::String("string".to_string()))])),
                     ("id_or_email", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    ("cookies_path", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    ("timeout_secs", obj(vec![("type", JsonValue::String("number".to_string()))])),
                 ]),
                 vec![],
             ),
@@ -348,6 +351,31 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                             text_result(&format!("Removed account {}", target), false)
                         }
                         Ok(false) => text_result(&format!("Account not found: {}", target), true),
+                        Err(e) => text_result(&e, true),
+                    }
+                }
+                "login" => {
+                    let cookies_path = args
+                        .get("cookies_path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let email_opt = args
+                        .get("id_or_email")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty());
+                    let res = if !cookies_path.is_empty() {
+                        import_cookies_and_sync(base, cookies_path, email_opt)
+                    } else {
+                        let timeout_secs = args
+                            .get("timeout_secs")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(240);
+                        desktop_browser_login(base, timeout_secs)
+                    };
+                    match res {
+                        Ok(outcome) => text_result(&outcome.to_json_value().to_json_pretty(), false),
                         Err(e) => text_result(&e, true),
                     }
                 }
