@@ -1,7 +1,7 @@
 // Clean-room HTTPS transport via `curl --config -` so cookies never leak in process argv.
 
 use crate::json::{parse_json, JsonValue};
-use crate::storage::{media_output_dir, now_ms, video_output_dir, ModelInfo};
+use crate::storage::{media_output_dir, now_ms, save_account, video_output_dir, Account, ModelInfo};
 use std::env;
 use std::fs;
 use std::io::Write;
@@ -232,6 +232,161 @@ pub fn parse_session_meta_from_html(code: u16, html: &str, require_csrf: bool) -
         session_id,
         email,
     })
+}
+
+pub const COOKIE_REFRESH_INTERVAL_MS: u64 = 15 * 60 * 1000;
+
+/// Merge `Set-Cookie` headers into an existing `Cookie:` header string without ever
+/// letting deletion headers (`Max-Age=0`, `1970`, empty value) wipe active session cookies.
+pub fn merge_set_cookies(existing_cookie: &str, set_cookie_headers: &[String]) -> (String, bool) {
+    let mut order: Vec<String> = Vec::new();
+    let mut map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+
+    for part in existing_cookie.split(';') {
+        let p = part.trim();
+        if let Some((k, v)) = p.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if !key.is_empty() && !val.is_empty() {
+                if !map.contains_key(key) {
+                    order.push(key.to_string());
+                }
+                map.insert(key.to_string(), val.to_string());
+            }
+        }
+    }
+
+    let mut changed = false;
+    for hdr in set_cookie_headers {
+        let lower = hdr.to_ascii_lowercase();
+        // Never allow transient expiry/deletion headers to wipe stored cookies.
+        if lower.contains("max-age=0") || lower.contains("01 jan 1970") || lower.contains("01-jan-1970") {
+            continue;
+        }
+        let first = hdr.split(';').next().unwrap_or("").trim();
+        if let Some((k, v)) = first.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if key.is_empty() || val.is_empty() || val.eq_ignore_ascii_case("deleted") {
+                continue;
+            }
+            match map.get(key) {
+                Some(old) if old == val => {}
+                Some(_) => {
+                    map.insert(key.to_string(), val.to_string());
+                    changed = true;
+                }
+                None => {
+                    order.push(key.to_string());
+                    map.insert(key.to_string(), val.to_string());
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    let merged: Vec<String> = order
+        .into_iter()
+        .filter_map(|k| map.get(&k).map(|v| format!("{}={}", k, v)))
+        .collect();
+    (merged.join("; "), changed)
+}
+
+/// Call Google's live `RotateCookies` endpoint using curl stdin config (cookie never in argv).
+pub fn rotate_google_cookies(cookie: &str) -> Result<(String, bool), String> {
+    if cookie.trim().is_empty() {
+        return Err("empty cookie".to_string());
+    }
+    let mut cfg = String::new();
+    cfg.push_str("url = \"https://accounts.google.com/RotateCookies\"\n");
+    cfg.push_str("request = \"POST\"\n");
+    cfg.push_str("silent\n");
+    cfg.push_str("show-error\n");
+    cfg.push_str("include\n");
+    cfg.push_str("max-time = 20\n");
+    cfg.push_str("header = \"Content-Type: application/json\"\n");
+    cfg.push_str("header = \"Origin: https://accounts.google.com\"\n");
+    cfg.push_str("header = \"Referer: https://accounts.google.com/RotateCookiesPage\"\n");
+    cfg.push_str("user-agent = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n");
+    cfg.push_str(&format!("header = \"Cookie: {}\"\n", curl_escape_cfg(cookie)));
+    cfg.push_str("data-raw = \"[000,\\\"-0000000000000000000\\\"]\"\n");
+
+    let mut child = Command::new("curl")
+        .arg("--config")
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn curl rotate: {}", e))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(cfg.as_bytes())
+            .map_err(|e| format!("stdin curl rotate: {}", e))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("wait curl rotate: {}", e))?;
+    if !out.status.success() {
+        return Err(format!(
+            "curl rotate failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let mut status_ok = false;
+    let mut set_cookies: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.is_empty() {
+            // Stop at the first empty line after we have seen headers for the final response block.
+            if status_ok || !set_cookies.is_empty() {
+                break;
+            }
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("http/") {
+            status_ok = trimmed.contains(" 200");
+        } else if let Some(rest) = trimmed
+            .strip_prefix("set-cookie:")
+            .or_else(|| trimmed.strip_prefix("Set-Cookie:"))
+        {
+            set_cookies.push(rest.trim().to_string());
+        } else if lower.starts_with("set-cookie:") {
+            if let Some((_, val)) = trimmed.split_once(':') {
+                set_cookies.push(val.trim().to_string());
+            }
+        }
+    }
+    if !status_ok {
+        return Err("RotateCookies returned non-200 status".to_string());
+    }
+    Ok(merge_set_cookies(cookie, &set_cookies))
+}
+
+/// Automatically refresh rotating Google session cookies (`__Secure-1PSIDTS`, `SIDCC`, etc.)
+/// every 15 minutes (or immediately when `force == true`). Never deletes or clears an account.
+pub fn ensure_fresh_account_cookie(base: &Path, acc: &mut Account, force: bool) -> bool {
+    let now = now_ms();
+    if !force
+        && acc.last_cookie_refresh_ms > 0
+        && now.saturating_sub(acc.last_cookie_refresh_ms) < COOKIE_REFRESH_INTERVAL_MS
+    {
+        return false;
+    }
+    match rotate_google_cookies(&acc.cookie) {
+        Ok((merged, changed)) => {
+            acc.last_cookie_refresh_ms = now;
+            if changed && !merged.is_empty() {
+                acc.cookie = merged;
+            }
+            let _ = save_account(base, acc);
+            changed
+        }
+        Err(_) => false,
+    }
 }
 
 pub fn fetch_session_meta(cookie: &str) -> Result<SessionMeta, ClientError> {

@@ -2,8 +2,9 @@
 
 use crate::desktop_login::{desktop_browser_login, import_cookies_and_sync};
 use crate::gemini_client::{
-    list_remote_chats, parse_feature_mode, pick_model, poll_and_download_video, read_remote_chat,
-    send_chat, start_video_generation, sync_models, ClientError, FEATURE_MODE_NANO_BANANA,
+    ensure_fresh_account_cookie, list_remote_chats, parse_feature_mode, pick_model,
+    poll_and_download_video, read_remote_chat, send_chat, start_video_generation, sync_models,
+    ClientError, FEATURE_MODE_NANO_BANANA,
 };
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
@@ -404,7 +405,14 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 let mut synced = 0usize;
                 let mut results = Vec::new();
                 for acc in accounts.iter_mut() {
-                    match sync_models(&acc.cookie) {
+                    let _ = ensure_fresh_account_cookie(base, acc, false);
+                    let mut sync_res = sync_models(&acc.cookie);
+                    if matches!(sync_res, Err(ClientError::AuthExpired(_)))
+                        && ensure_fresh_account_cookie(base, acc, true)
+                    {
+                        sync_res = sync_models(&acc.cookie);
+                    }
+                    match sync_res {
                         Ok((meta, models)) => {
                             if acc.email.is_empty() && !meta.email.is_empty() {
                                 acc.email = meta.email;
@@ -587,6 +595,7 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 let use_conv = if switched_account { "" } else { &relay.gemini_conversation_id };
                 let use_req = if switched_account { "" } else { &relay.parent_request_id };
                 let use_resp = if switched_account { "" } else { &relay.parent_response_id };
+                let _ = ensure_fresh_account_cookie(base, &mut accounts[idx], false);
                 let mut res = send_chat(
                     &accounts[idx].cookie,
                     message,
@@ -598,6 +607,21 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                     &files,
                     feature_mode,
                 );
+                if matches!(res, Err(ClientError::AuthExpired(_)))
+                    && ensure_fresh_account_cookie(base, &mut accounts[idx], true)
+                {
+                    res = send_chat(
+                        &accounts[idx].cookie,
+                        message,
+                        &model_id,
+                        use_conv,
+                        use_req,
+                        use_resp,
+                        context_prefix,
+                        &files,
+                        feature_mode,
+                    );
+                }
                 if matches!(res, Err(ClientError::Parse(_))) && !use_conv.is_empty() {
                     res = send_chat(
                         &accounts[idx].cookie,
@@ -724,10 +748,25 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                     break;
                 };
 
+                let _ = ensure_fresh_account_cookie(base, &mut accounts[idx], false);
                 let cid_to_poll = if !existing_cid.is_empty() {
                     existing_cid.to_string()
                 } else {
-                    match start_video_generation(&accounts[idx].cookie, prompt, "", "", "", &files) {
+                    let mut start_res =
+                        start_video_generation(&accounts[idx].cookie, prompt, "", "", "", &files);
+                    if matches!(start_res, Err(ClientError::AuthExpired(_)))
+                        && ensure_fresh_account_cookie(base, &mut accounts[idx], true)
+                    {
+                        start_res = start_video_generation(
+                            &accounts[idx].cookie,
+                            prompt,
+                            "",
+                            "",
+                            "",
+                            &files,
+                        );
+                    }
+                    match start_res {
                         Ok(started) => {
                             let _ = record_usage(
                                 base,
@@ -797,11 +836,22 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 .and_then(|v| v.as_str())
                 .unwrap_or("list");
             let cfg = load_config(base);
-            let accounts = load_accounts(base);
-            let active = match pick_ready_account(&accounts, &cfg.active_account_id, now_ms()) {
-                Some(a) => a,
-                None => return text_result("No Gemini Web account connected.", true),
+            let mut accounts = load_accounts(base);
+            let now = now_ms();
+            let active_idx = if let Some(pos) = accounts.iter().position(|a| {
+                a.id == cfg.active_account_id && a.cooldown_until_ms <= now && !a.cookie.is_empty()
+            }) {
+                pos
+            } else if let Some(pos) = accounts
+                .iter()
+                .position(|a| a.cooldown_until_ms <= now && !a.cookie.is_empty())
+            {
+                pos
+            } else {
+                return text_result("No Gemini Web account connected.", true);
             };
+            let _ = ensure_fresh_account_cookie(base, &mut accounts[active_idx], false);
+            let active = &accounts[active_idx];
             match action {
                 "list" => {
                     let limit = args

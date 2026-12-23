@@ -44,6 +44,7 @@ pub struct Account {
     pub chars_sent_today: u64,
     pub chars_recv_today: u64,
     pub day_key: String,
+    pub last_cookie_refresh_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -295,6 +296,7 @@ pub fn save_account(base: &Path, acc: &Account) -> Result<(), String> {
         ("chars_sent_today", JsonValue::Number(acc.chars_sent_today as f64)),
         ("chars_recv_today", JsonValue::Number(acc.chars_recv_today as f64)),
         ("day_key", JsonValue::String(acc.day_key.clone())),
+        ("last_cookie_refresh_ms", JsonValue::Number(acc.last_cookie_refresh_ms as f64)),
     ]);
     let path = accounts_dir(base).join(format!("{}.json", sanitize_session_key(&acc.id)));
     write_atomic_0600(&path, &v.to_json_pretty())
@@ -372,6 +374,10 @@ pub fn load_accounts(base: &Path) -> Vec<Account> {
                 .and_then(|x| x.as_u64())
                 .unwrap_or(0),
             day_key: v.get("day_key").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            last_cookie_refresh_ms: v
+                .get("last_cookie_refresh_ms")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0),
         });
     }
     out.sort_by(|a, b| a.email.cmp(&b.email).then_with(|| a.id.cmp(&b.id)));

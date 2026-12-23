@@ -61,6 +61,7 @@ fn test_multi_account_429_failover() {
         chars_sent_today: 0,
         chars_recv_today: 0,
         day_key: current_day_key(),
+        last_cookie_refresh_ms: 0,
     };
     let a2 = Account {
         id: account_id_from_email("two@gmail.com"),
@@ -73,6 +74,7 @@ fn test_multi_account_429_failover() {
         chars_sent_today: 0,
         chars_recv_today: 0,
         day_key: current_day_key(),
+        last_cookie_refresh_ms: 0,
     };
     save_account(&dir, &a1).expect("save a1");
     save_account(&dir, &a2).expect("save a2");
@@ -250,6 +252,7 @@ fn test_mcp_account_use_and_remove() {
         chars_sent_today: 0,
         chars_recv_today: 0,
         day_key: current_day_key(),
+        last_cookie_refresh_ms: 0,
     };
     save_account(&dir, &a1).expect("save a1");
     let r_use = handle_rpc_line(
@@ -570,6 +573,7 @@ fn test_dynamic_model_skills_follow_active_account_including_ultra() {
         chars_sent_today: 0,
         chars_recv_today: 0,
         day_key: current_day_key(),
+        last_cookie_refresh_ms: 0,
     };
     let acc_ultra = Account {
         id: account_id_from_email("ultra@gmail.com"),
@@ -589,6 +593,7 @@ fn test_dynamic_model_skills_follow_active_account_including_ultra() {
         chars_sent_today: 0,
         chars_recv_today: 0,
         day_key: current_day_key(),
+        last_cookie_refresh_ms: 0,
     };
     save_account(&dir, &acc_free).expect("save free");
     save_account(&dir, &acc_ultra).expect("save ultra");
@@ -834,5 +839,66 @@ fn test_mcp_account_login_cookies_fallback_invalid_path() {
     let resp = handle_rpc_line(&dir, line).expect("rpc resp");
     assert!(resp.contains(r#""isError":true"#));
     assert!(resp.contains("failed to read"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_merge_set_cookies_updates_and_preserves_session() {
+    use zragy::gemini_client::merge_set_cookies;
+    let existing = "__Secure-1PSID=orig_psid_value; __Secure-1PSIDTS=old_ts; __Secure-1PSIDCC=old_cc";
+    let hdrs = vec![
+        "__Secure-1PSIDTS=new_ts_value; Path=/; Secure; HttpOnly".to_string(),
+        "__Secure-1PSIDCC=new_cc_value; Path=/; Secure".to_string(),
+        "SIDCC=brand_new_sidcc; Path=/".to_string(),
+        "__Secure-1PSID=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/".to_string(),
+        "__Secure-1PSID=wipe_me; Max-Age=0; Path=/".to_string(),
+        "__Secure-1PSIDCC=deleted; Path=/".to_string(),
+    ];
+    let (merged, changed) = merge_set_cookies(existing, &hdrs);
+    assert!(changed);
+    assert!(merged.contains("__Secure-1PSID=orig_psid_value"));
+    assert!(merged.contains("__Secure-1PSIDTS=new_ts_value"));
+    assert!(merged.contains("__Secure-1PSIDCC=new_cc_value"));
+    assert!(merged.contains("SIDCC=brand_new_sidcc"));
+    assert!(!merged.contains("wipe_me"));
+    assert!(!merged.contains("deleted"));
+
+    // Calling again with identical values reports changed == false.
+    let (_merged2, changed2) = merge_set_cookies(&merged, &hdrs);
+    assert!(!changed2);
+}
+
+#[test]
+fn test_account_last_cookie_refresh_ms_roundtrip() {
+    let dir = temp_dir("acc-refresh-ts");
+    let ts = 1_798_000_123_456u64;
+    let acc = Account {
+        id: account_id_from_email("persist@gmail.com"),
+        email: "persist@gmail.com".to_string(),
+        cookie: "__Secure-1PSID=abc".to_string(),
+        available_models: Vec::new(),
+        active_mode_id: String::new(),
+        cooldown_until_ms: 0,
+        requests_today: 0,
+        chars_sent_today: 0,
+        chars_recv_today: 0,
+        day_key: current_day_key(),
+        last_cookie_refresh_ms: ts,
+    };
+    save_account(&dir, &acc).expect("save acc");
+    let loaded = load_accounts(&dir);
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].last_cookie_refresh_ms, ts);
+
+    // Legacy JSON without last_cookie_refresh_ms defaults cleanly to 0.
+    let legacy_path = dir.join("accounts").join("legacy0123456789.json");
+    fs::write(
+        &legacy_path,
+        r#"{"id":"legacy0123456789","email":"old@gmail.com","cookie":"__Secure-1PSID=xyz"}"#,
+    )
+    .unwrap();
+    let loaded2 = load_accounts(&dir);
+    let legacy = loaded2.iter().find(|a| a.id == "legacy0123456789").unwrap();
+    assert_eq!(legacy.last_cookie_refresh_ms, 0);
     let _ = fs::remove_dir_all(&dir);
 }

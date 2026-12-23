@@ -698,6 +698,7 @@ fn finalize_login(
         chars_sent_today: 0,
         chars_recv_today: 0,
         day_key: current_day_key(),
+        last_cookie_refresh_ms: now_ms(),
     };
     save_account(base, &acc)?;
     let mut cfg = load_config(base);

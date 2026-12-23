@@ -5,8 +5,9 @@ use std::fs;
 use std::process;
 use zragy::desktop_login::{desktop_browser_login, import_cookies_and_sync};
 use zragy::gemini_client::{
-    list_remote_chats, pick_model, poll_and_download_video, read_remote_chat, send_chat,
-    start_video_generation, sync_models, FEATURE_MODE_NANO_BANANA,
+    ensure_fresh_account_cookie, list_remote_chats, pick_model, poll_and_download_video,
+    read_remote_chat, send_chat, start_video_generation, sync_models, ClientError,
+    FEATURE_MODE_NANO_BANANA,
 };
 use zragy::storage::{
     account_id_from_email, current_day_key, load_accounts, load_config, now_ms,
@@ -22,6 +23,7 @@ fn usage() {
            zragy status\n\
            zragy login [--timeout <secs>] [--cookies <path>] [--email <email>]\n\
            zragy sync\n\
+           zragy refresh-cookies\n\
            zragy sync-skills\n\
            zragy chat [--file <path>]... <prompt>\n\
            zragy banana [--file <path>]... <prompt>\n\
@@ -131,7 +133,14 @@ fn main() {
             }
             let mut ok = 0usize;
             for acc in accounts.iter_mut() {
-                match sync_models(&acc.cookie) {
+                let _ = ensure_fresh_account_cookie(&base, acc, false);
+                let mut sync_res = sync_models(&acc.cookie);
+                if matches!(sync_res, Err(ClientError::AuthExpired(_)))
+                    && ensure_fresh_account_cookie(&base, acc, true)
+                {
+                    sync_res = sync_models(&acc.cookie);
+                }
+                match sync_res {
                     Ok((meta, models)) => {
                         if acc.email.is_empty() && !meta.email.is_empty() {
                             acc.email = meta.email;
@@ -161,6 +170,27 @@ fn main() {
             match sync_dynamic_model_skills(&base, None) {
                 Ok(n) => println!("synced_skills: {}", n),
                 Err(e) => eprintln!("sync_skills warning: {}", e),
+            }
+        }
+        "refresh-cookies" => {
+            let mut accounts = load_accounts(&base);
+            if accounts.is_empty() {
+                eprintln!("No accounts connected.");
+                process::exit(1);
+            }
+            let mut ok = 0usize;
+            for acc in accounts.iter_mut() {
+                let changed = ensure_fresh_account_cookie(&base, acc, true);
+                let label = if acc.email.is_empty() { &acc.id } else { &acc.email };
+                if acc.last_cookie_refresh_ms > 0 {
+                    println!("refreshed {} (updated={})", label, changed);
+                    ok += 1;
+                } else {
+                    eprintln!("refresh failed {}", label);
+                }
+            }
+            if ok == 0 {
+                process::exit(1);
             }
         }
         "sync-skills" => match sync_dynamic_model_skills(&base, None) {
@@ -324,6 +354,7 @@ fn main() {
                         chars_sent_today: 0,
                         chars_recv_today: 0,
                         day_key: current_day_key(),
+                        last_cookie_refresh_ms: 0,
                     };
                     if let Err(e) = save_account(&base, &acc) {
                         eprintln!("Failed to save account: {}", e);
