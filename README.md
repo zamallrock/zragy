@@ -47,10 +47,10 @@ The Android ARM64 Marketplace package is maintained separately in **[antigravity
 1. Open **Antigravity ZR** on Android.
 2. Go to **Plugins > Marketplace > Built for Antigravity ZR**.
 3. Tap **Add** on **ZRagy** (precompiled native ARM64 binaries, zero extra Termux downloads).
-4. Open **Settings > Application ZR > ZRagy (Gemini Web)** and tap **+ Tambah Akun Gemini Web** to sign in via the built-in WebView (automatic email detection, `0600` credential storage, and dynamic model slash sync).
-5. The active account shows a **green dot**. Tap any connected account row to switch instantly (with automatic HTTP `429` failover). Optional: enable **Aktif otomatis di chat baru** for Auto Mode.
+4. Open **Settings > Application ZR > ZRagy (Gemini Web)** and tap **+ Add Gemini Web Account** to sign in via the built-in WebView (automatic email detection, `0600` credential storage, and dynamic model slash sync).
+5. The active account shows a **green dot**. Tap any connected account row to switch instantly (with automatic HTTP `429` failover). Optional: enable **Auto-enable on new chats** for Auto Mode.
 
-Advanced fallback: tap **Opsi lanjutan: Impor cookies.txt** in Settings.
+Advanced fallback: tap **Advanced: Import cookies.txt** in Settings.
 
 ---
 
@@ -59,7 +59,7 @@ Advanced fallback: tap **Opsi lanjutan: Impor cookies.txt** in Settings.
 | Feature | Details |
 | :--- | :--- |
 | **Chat & 1-to-1 Conversation Binding** | Binds each Antigravity conversation to a Gemini Web `c_xxx` thread with one-time `prior_context` sync and `local_context` delta sync after `/zragy-off`. |
-| **100% Dynamic Model Slash Commands** | Automatically generates `/zragy-<slug>` slash skills from the currently active account's synced models (including Free, Pro, and Ultra models such as `carbon`, `deep-think`, `ultra`, `auto`, and `otomatis`) and removes stale ones on account switch. |
+| **100% Dynamic Model Slash Commands** | Automatically generates `/zragy-<slug>` slash skills from the currently active account's synced models (including Free, Pro, and Ultra models such as `carbon`, `deep-think`, `ultra`, and `auto`, plus localized model slugs) and removes stale ones on account switch. |
 | **Locked Nano Banana 3 Images** | `/zragy-banana` and MCP `zragy_generate_image` lock `FEATURE_MODE_IMAGE_GENERATION = 14` for image generation and image-to-image editing, downloading full-resolution PNG/JPEG outputs to `Pictures/ZRagy/`. |
 | **Locked Google Veo Videos** | `/zragy-veo` (alias `/zragy-video`) and MCP `zragy_generate_video` lock `FEATURE_MODE_VIDEO_GENERATION = 11` for text-to-video and image-to-video, polling until ready and downloading 720p H.264/AAC `.mp4` files to `Movies/ZRagy/`. |
 | **Multimodal Vision & File Upload** | Upload local images, screenshots, PDFs, code, and text files (up to 25 MB per file) through `push.clients6.google.com/upload/` using `files: [...]`. |
@@ -94,7 +94,7 @@ Advanced fallback: tap **Opsi lanjutan: Impor cookies.txt** in Settings.
 
 ### Dynamic Model Commands
 All model slash commands (`/zragy-<slug>`) are generated dynamically from the currently active account's `otAQ7b` model list:
-- Standard accounts may show `/zragy-auto` (or `/zragy-otomatis`), `/zragy-helium`, `/zragy-neon`.
+- Standard accounts may show `/zragy-auto` (or its localized name), `/zragy-helium`, `/zragy-neon`.
 - Pro or Ultra accounts automatically expose their additional models (for example `/zragy-carbon`, `/zragy-deep-think`, `/zragy-ultra`) as soon as you switch or sync.
 
 ---
