@@ -4,8 +4,8 @@ use std::env;
 use std::fs;
 use std::process;
 use zragy::gemini_client::{
-    list_remote_chats, pick_model, read_remote_chat, send_chat, sync_models,
-    FEATURE_MODE_NANO_BANANA,
+    list_remote_chats, pick_model, poll_and_download_video, read_remote_chat, send_chat,
+    start_video_generation, sync_models, FEATURE_MODE_NANO_BANANA,
 };
 use zragy::storage::{
     account_id_from_email, current_day_key, load_accounts, load_config, now_ms,
@@ -15,7 +15,7 @@ use zragy::storage::{
 
 fn usage() {
     eprintln!(
-        "zragy 1.1.2-zr (Pure Rust)\n\
+        "zragy 1.2.0-zr (Pure Rust)\n\
          Usage:\n\
            zragy version\n\
            zragy status\n\
@@ -23,6 +23,8 @@ fn usage() {
            zragy sync-skills\n\
            zragy chat [--file <path>]... <prompt>\n\
            zragy banana [--file <path>]... <prompt>\n\
+           zragy veo [--file <path>]... [--wait <secs>] <prompt>\n\
+           zragy veo-fetch <c_xxx> [--wait <secs>]\n\
            zragy history [list|read <c_xxx>]\n\
            zragy config set default-relay <true|false>\n\
            zragy config set default-model <model>\n\
@@ -43,7 +45,7 @@ fn main() {
 
     match args[0].as_str() {
         "version" | "--version" | "-V" => {
-            println!("zragy 1.1.2-zr");
+            println!("zragy 1.2.0-zr");
         }
         "status" => {
             let cfg = load_config(&base);
@@ -351,6 +353,107 @@ fn main() {
                         if let Some(ref sp) = img.saved_path {
                             println!("saved_image: {}", sp);
                         }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}", e);
+                    process::exit(1);
+                }
+            }
+        }
+        "veo" | "video" => {
+            let mut files = Vec::new();
+            let mut wait_secs: u64 = 180;
+            let mut prompt_parts = Vec::new();
+            let mut i = 1;
+            while i < args.len() {
+                if args[i] == "--file" && i + 1 < args.len() {
+                    files.push(args[i + 1].clone());
+                    i += 2;
+                } else if args[i] == "--wait" && i + 1 < args.len() {
+                    wait_secs = args[i + 1].parse::<u64>().unwrap_or(180);
+                    i += 2;
+                } else {
+                    prompt_parts.push(args[i].clone());
+                    i += 1;
+                }
+            }
+            let prompt = prompt_parts.join(" ");
+            if prompt.trim().is_empty() {
+                usage();
+                process::exit(2);
+            }
+            let cfg = load_config(&base);
+            let mut accounts = load_accounts(&base);
+            let now = now_ms();
+            let idx = match accounts
+                .iter()
+                .position(|a| a.id == cfg.active_account_id && a.cooldown_until_ms <= now && !a.cookie.is_empty())
+                .or_else(|| accounts.iter().position(|a| a.cooldown_until_ms <= now && !a.cookie.is_empty()))
+            {
+                Some(i) => i,
+                None => {
+                    eprintln!("No ready Gemini Web account available.");
+                    process::exit(1);
+                }
+            };
+            match start_video_generation(&accounts[idx].cookie, &prompt, "", "", "", &files) {
+                Ok(started) => {
+                    let _ = record_usage(&base, &mut accounts[idx], prompt.len(), started.message.len());
+                    println!("conversation_id: {}", started.conversation_id);
+                    println!("{}", started.message);
+                    if wait_secs > 0 {
+                        match poll_and_download_video(&accounts[idx].cookie, &started.conversation_id, wait_secs) {
+                            Ok(res) => {
+                                println!("status: {}", res.status);
+                                if let Some(sp) = res.saved_path {
+                                    println!("saved_video: {}", sp);
+                                } else {
+                                    println!("{}", res.message);
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("{}", e);
+                                process::exit(1);
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}", e);
+                    process::exit(1);
+                }
+            }
+        }
+        "veo-fetch" => {
+            let cid = match args.get(1) {
+                Some(c) => c,
+                None => {
+                    usage();
+                    process::exit(2);
+                }
+            };
+            let mut wait_secs: u64 = 180;
+            if args.get(2).map(|s| s.as_str()) == Some("--wait") {
+                if let Some(v) = args.get(3) {
+                    wait_secs = v.parse::<u64>().unwrap_or(180);
+                }
+            }
+            let cfg = load_config(&base);
+            let accounts = load_accounts(&base);
+            let active = match pick_ready_account(&accounts, &cfg.active_account_id, now_ms()) {
+                Some(a) => a,
+                None => {
+                    eprintln!("No ready Gemini Web account available.");
+                    process::exit(1);
+                }
+            };
+            match poll_and_download_video(&active.cookie, cid, wait_secs) {
+                Ok(res) => {
+                    println!("status: {}", res.status);
+                    println!("{}", res.message);
+                    if let Some(sp) = res.saved_path {
+                        println!("saved_video: {}", sp);
                     }
                 }
                 Err(e) => {

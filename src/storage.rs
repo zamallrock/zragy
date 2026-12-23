@@ -124,6 +124,23 @@ pub fn media_output_dir() -> PathBuf {
     PathBuf::from(home).join("Pictures").join("ZRagy")
 }
 
+pub fn video_output_dir() -> PathBuf {
+    if let Ok(custom) = env::var("ZRAGY_VIDEO_DIR") {
+        let t = custom.trim();
+        if !t.is_empty() {
+            return PathBuf::from(t);
+        }
+    }
+    let android_movies = Path::new("/storage/emulated/0/Movies");
+    if android_movies.exists() {
+        return android_movies.join("ZRagy");
+    }
+    let home = env::var("HOME")
+        .or_else(|_| env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(home).join("Movies").join("ZRagy")
+}
+
 pub fn ensure_dir_0700(dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("create_dir_all {:?}: {}", dir, e))?;
     #[cfg(unix)]
@@ -548,6 +565,7 @@ pub fn parse_netscape_cookies_txt(raw: &str) -> Result<String, String> {
 const CORE_STATIC_SKILLS: &[&str] = &[
     "zragy",
     "zragy-banana",
+    "zragy-veo",
     "zragy-off",
     "zragy-reset",
     "zragy-status",
@@ -563,6 +581,8 @@ const RESERVED_MODEL_SLUGS: &[&str] = &[
     "nanobanana",
     "image",
     "imagen",
+    "veo",
+    "video",
 ];
 const DYNAMIC_SKILL_MARKER: &str = "<!-- zragy-dynamic-model -->";
 

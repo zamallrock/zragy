@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use zragy::gemini_client::{
     build_model_header, build_stream_inner_payload, clean_reply_text, detect_image_ext,
     extract_email_from_html, extract_minimal_media_cookie, guess_mime_type, is_valid_mode_id,
-    parse_models_from_batchexecute, parse_session_meta_from_html, pick_model,
-    FEATURE_MODE_NANO_BANANA,
+    is_valid_mp4, parse_feature_mode, parse_models_from_batchexecute,
+    parse_session_meta_from_html, pick_model, FEATURE_MODE_NANO_BANANA, FEATURE_MODE_VEO,
 };
 use zragy::hook_logic::handle_pre_invocation;
 use zragy::json::parse_json;
@@ -153,7 +153,7 @@ fn test_mcp_initialize_and_tools_list() {
         .and_then(|r| r.get("tools"))
         .and_then(|t| t.as_array())
         .expect("tools array");
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
 
     let notif = handle_rpc_line(
         &dir,
@@ -536,7 +536,7 @@ fn test_zragy_banana_slash_command_locks_generate_image() {
 fn test_dynamic_model_skills_follow_active_account_including_ultra() {
     let dir = temp_dir("dynamic-skills");
     let skills_dir = dir.join("skills");
-    for core in ["zragy", "zragy-banana", "zragy-off", "zragy-reset", "zragy-status"] {
+    for core in ["zragy", "zragy-banana", "zragy-veo", "zragy-off", "zragy-reset", "zragy-status"] {
         let d = skills_dir.join(core);
         fs::create_dir_all(&d).expect("mkdir core");
         fs::write(d.join("SKILL.md"), format!("core {}", core)).expect("write core");
@@ -647,8 +647,47 @@ fn test_dynamic_model_skills_follow_active_account_including_ultra() {
     dirs.sort();
     assert_eq!(
         dirs,
-        vec!["zragy", "zragy-banana", "zragy-off", "zragy-reset", "zragy-status"]
+        vec!["zragy", "zragy-banana", "zragy-off", "zragy-reset", "zragy-status", "zragy-veo"]
     );
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_veo_feature_mode_and_mp4_detection() {
+    assert_eq!(parse_feature_mode("veo"), Some(FEATURE_MODE_VEO));
+    assert_eq!(parse_feature_mode("video"), Some(FEATURE_MODE_VEO));
+    let payload = build_stream_inner_payload("neon zr", "", "", "", &[], Some(FEATURE_MODE_VEO));
+    let v = parse_json(&payload).expect("valid veo payload");
+    let arr = v.as_array().expect("top array");
+    assert_eq!(arr.len(), 50);
+    assert_eq!(arr[49].as_u64(), Some(11));
+
+    assert!(is_valid_mp4(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00"));
+    assert!(!is_valid_mp4(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01"));
+    assert!(!is_valid_mp4(b"\x0a\xbd\x01\x0a\x43\x12\x41\x41\x20\x67\x6c\x6f"));
+    assert!(!is_valid_mp4(b"<!DOCTYPE html>"));
+
+    let txt = "Your video is ready!\n\nhttp://googleusercontent.com/generated_video_content/17742938565546783807";
+    assert_eq!(clean_reply_text(txt), "Your video is ready!");
+}
+
+#[test]
+fn test_zragy_veo_and_video_alias_lock() {
+    let dir = temp_dir("veo-slash");
+    let out1 = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"v1","invocationNum":0,"lastUserInput":"/zragy-veo roket ungu terbang"}"#,
+    );
+    assert!(out1.contains("zragy_generate_video"));
+    assert!(out1.contains("Google Veo"));
+    assert_eq!(load_relay(&dir, "v1", "auto-best").model, "veo");
+
+    let out2 = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"v2","invocationNum":0,"lastUserInput":"/zragy-video ombak laut"}"#,
+    );
+    assert!(out2.contains("zragy_generate_video"));
+    assert_eq!(load_relay(&dir, "v2", "auto-best").model, "veo");
     let _ = fs::remove_dir_all(&dir);
 }

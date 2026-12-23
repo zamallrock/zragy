@@ -1,8 +1,8 @@
 // Clean-room JSON-RPC 2.0 MCP stdio server for ZRagy (zero external crates).
 
 use crate::gemini_client::{
-    list_remote_chats, parse_feature_mode, pick_model, read_remote_chat, send_chat, sync_models,
-    ClientError, FEATURE_MODE_NANO_BANANA,
+    list_remote_chats, parse_feature_mode, pick_model, poll_and_download_video, read_remote_chat,
+    send_chat, start_video_generation, sync_models, ClientError, FEATURE_MODE_NANO_BANANA,
 };
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
@@ -172,6 +172,61 @@ fn list_tools_result() -> JsonValue {
                     ("session_key", obj(vec![("type", JsonValue::String("string".to_string()))])),
                 ]),
                 vec!["prompt"],
+            ),
+            tool_def(
+                "zragy_generate_video",
+                "Generate a video with Google Veo on Gemini Web (locked FEATURE_MODE_VIDEO_GENERATION = 11, supports text-to-video and image-to-video via files), poll until ready, and download the full-quality .mp4 to /storage/emulated/0/Movies/ZRagy/. Also accepts conversation_id to check/download a previously started Veo job.",
+                obj(vec![
+                    (
+                        "prompt",
+                        obj(vec![
+                            ("type", JsonValue::String("string".to_string())),
+                            (
+                                "description",
+                                JsonValue::String("Video description to generate with Google Veo.".to_string()),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "files",
+                        obj(vec![
+                            ("type", JsonValue::String("array".to_string())),
+                            ("items", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                            (
+                                "description",
+                                JsonValue::String(
+                                    "Optional local reference image path(s) for Veo image-to-video.".to_string(),
+                                ),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "conversation_id",
+                        obj(vec![
+                            ("type", JsonValue::String("string".to_string())),
+                            (
+                                "description",
+                                JsonValue::String(
+                                    "Optional existing Gemini Web c_xxx conversation ID to poll/download a previously started Veo video.".to_string(),
+                                ),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "wait_secs",
+                        obj(vec![
+                            ("type", JsonValue::String("number".to_string())),
+                            (
+                                "description",
+                                JsonValue::String(
+                                    "Maximum seconds to poll for Veo rendering completion (default 180).".to_string(),
+                                ),
+                            ),
+                        ]),
+                    ),
+                    ("session_key", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                ]),
+                vec![],
             ),
             tool_def(
                 "zragy_history",
@@ -578,6 +633,136 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
             }
             text_result(&last_err, true)
         }
+        "zragy_generate_video" => {
+            let session_key = args
+                .get("session_key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("veo-standalone");
+            let existing_cid = args
+                .get("conversation_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .unwrap_or("");
+            let prompt = args
+                .get("prompt")
+                .or_else(|| args.get("message"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .unwrap_or("");
+            let wait_secs = args
+                .get("wait_secs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(180);
+            if existing_cid.is_empty() && prompt.is_empty() {
+                return text_result("prompt or conversation_id is required", true);
+            }
+            let mut files: Vec<String> = Vec::new();
+            if let Some(arr) = args.get("files").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        if !s.trim().is_empty() {
+                            files.push(s.trim().to_string());
+                        }
+                    }
+                }
+            } else if let Some(s) = args.get("file").and_then(|v| v.as_str()) {
+                if !s.trim().is_empty() {
+                    files.push(s.trim().to_string());
+                }
+            }
+
+            let cfg = load_config(base);
+            let mut relay = load_relay(base, session_key, &cfg.default_model);
+            let mut accounts = load_accounts(base);
+            if accounts.is_empty() {
+                return text_result(
+                    "No Gemini Web accounts connected. Login via Settings > Application ZR > Gemini Web (Android) or `zragy account import-cookies`.",
+                    true,
+                );
+            }
+            let mut last_err = String::from("no ready account available");
+            for _ in 0..accounts.len() {
+                let now = now_ms();
+                let idx = if let Some(pos) = accounts.iter().position(|a| {
+                    a.id == cfg.active_account_id && a.cooldown_until_ms <= now && !a.cookie.is_empty()
+                }) {
+                    pos
+                } else if let Some(pos) = accounts
+                    .iter()
+                    .position(|a| a.cooldown_until_ms <= now && !a.cookie.is_empty())
+                {
+                    pos
+                } else {
+                    break;
+                };
+
+                let cid_to_poll = if !existing_cid.is_empty() {
+                    existing_cid.to_string()
+                } else {
+                    match start_video_generation(&accounts[idx].cookie, prompt, "", "", "", &files) {
+                        Ok(started) => {
+                            let _ = record_usage(
+                                base,
+                                &mut accounts[idx],
+                                prompt.len(),
+                                started.message.len(),
+                            );
+                            relay.account_email = accounts[idx].email.clone();
+                            relay.model = "veo".to_string();
+                            relay.gemini_conversation_id = started.conversation_id.clone();
+                            relay.prior_synced = true;
+                            relay.dirty_since_off = false;
+                            let _ = save_relay(base, &relay);
+                            if wait_secs == 0 {
+                                let msg = format!(
+                                    "{}\n- conversation_id: `{}`\n- status: `pending`",
+                                    started.message, started.conversation_id
+                                );
+                                return text_result(&msg, false);
+                            }
+                            started.conversation_id
+                        }
+                        Err(ClientError::RateLimited429(msg)) => {
+                            let _ = mark_rate_limited_429(base, &mut accounts[idx], COOLDOWN_429_MS);
+                            last_err = msg;
+                            continue;
+                        }
+                        Err(e) => return text_result(&e.to_string(), true),
+                    }
+                };
+
+                match poll_and_download_video(&accounts[idx].cookie, &cid_to_poll, wait_secs) {
+                    Ok(res) => {
+                        if let Some(ref sp) = res.saved_path {
+                            let bname = Path::new(sp)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("video.mp4");
+                            let size_mb = std::fs::metadata(sp)
+                                .map(|m| m.len() as f64 / (1024.0 * 1024.0))
+                                .unwrap_or(0.0);
+                            let out = format!(
+                                "{}\n\n### Video Dihasilkan (Google Veo / Gemini Web)\n- [{}](file://{}) (`{:.2} MB`, `{}`)\n- conversation_id: `{}`",
+                                res.message, bname, sp, size_mb, sp, res.conversation_id
+                            );
+                            return text_result(&out, false);
+                        }
+                        let out = format!(
+                            "{}\n- status: `{}`\n- conversation_id: `{}`",
+                            res.message, res.status, res.conversation_id
+                        );
+                        return text_result(&out, res.status == "failed");
+                    }
+                    Err(ClientError::RateLimited429(msg)) => {
+                        let _ = mark_rate_limited_429(base, &mut accounts[idx], COOLDOWN_429_MS);
+                        last_err = msg;
+                        continue;
+                    }
+                    Err(e) => return text_result(&e.to_string(), true),
+                }
+            }
+            text_result(&last_err, true)
+        }
         "zragy_history" => {
             let action = args
                 .get("action")
@@ -711,7 +896,7 @@ pub fn handle_rpc_line(base: &Path, line: &str) -> Option<String> {
                 "serverInfo",
                 obj(vec![
                     ("name", JsonValue::String("zragy".to_string())),
-                    ("version", JsonValue::String("1.1.2-zr".to_string())),
+                    ("version", JsonValue::String("1.2.0-zr".to_string())),
                 ]),
             ),
         ]),

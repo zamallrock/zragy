@@ -1,7 +1,7 @@
 // Clean-room HTTPS transport via `curl --config -` so cookies never leak in process argv.
 
 use crate::json::{parse_json, JsonValue};
-use crate::storage::{media_output_dir, now_ms, ModelInfo};
+use crate::storage::{media_output_dir, now_ms, video_output_dir, ModelInfo};
 use std::env;
 use std::fs;
 use std::io::Write;
@@ -33,6 +33,14 @@ pub struct UploadedFile {
 pub struct RemoteChatItem {
     pub conversation_id: String,
     pub title: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct VideoGenerationResult {
+    pub conversation_id: String,
+    pub status: String,
+    pub message: String,
+    pub saved_path: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -477,6 +485,10 @@ pub fn detect_image_ext(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+pub fn is_valid_mp4(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && &bytes[4..8] == b"ftyp"
+}
+
 pub fn upload_file(cookie: &str, file_path: &str) -> Result<UploadedFile, ClientError> {
     let p = Path::new(file_path);
     let meta = fs::metadata(p)
@@ -666,11 +678,13 @@ pub fn download_generated_image(
 
 pub const FEATURE_MODE_DEEP_RESEARCH: u32 = 1;
 pub const FEATURE_MODE_CANVAS: u32 = 2;
+pub const FEATURE_MODE_VEO: u32 = 11;
 pub const FEATURE_MODE_NANO_BANANA: u32 = 14;
 pub const FEATURE_MODE_LEARNING: u32 = 24;
 
 pub fn parse_feature_mode(raw: &str) -> Option<u32> {
     match raw.trim().to_ascii_lowercase().as_str() {
+        "veo" | "video" | "video_generation" | "11" => Some(FEATURE_MODE_VEO),
         "banana" | "nano-banana" | "nanobanana" | "image" | "imagen" | "image_generation"
         | "14" => Some(FEATURE_MODE_NANO_BANANA),
         "deep_research" | "deep-research" | "research" | "1" => Some(FEATURE_MODE_DEEP_RESEARCH),
@@ -745,8 +759,10 @@ pub fn send_chat(
             uploaded.push(upload_file(cookie, trimmed)?);
         }
     }
-    // Omit model header when locking Nano Banana so Gemini Web routes directly to Nano Banana 3.
-    let effective_model_id = if feature_mode == Some(FEATURE_MODE_NANO_BANANA) {
+    // Omit model header when locking Nano Banana or Veo so Gemini Web routes directly to the native engine.
+    let effective_model_id = if feature_mode == Some(FEATURE_MODE_NANO_BANANA)
+        || feature_mode == Some(FEATURE_MODE_VEO)
+    {
         ""
     } else {
         model_id
@@ -868,13 +884,15 @@ pub fn clean_reply_text(raw: &str) -> String {
     }
     no_cite.push_str(rest);
 
-    // Strip internal googleusercontent.com placeholder URLs (lmdx_content, image_generation_content).
+    // Strip internal googleusercontent.com placeholder URLs (lmdx_content, image_generation_content, generated_video_content).
     let mut cleaned = no_cite;
     for needle in [
         "http://googleusercontent.com/lmdx_content/",
         "https://googleusercontent.com/lmdx_content/",
         "http://googleusercontent.com/image_generation_content/",
         "https://googleusercontent.com/image_generation_content/",
+        "http://googleusercontent.com/generated_video_content/",
+        "https://googleusercontent.com/generated_video_content/",
     ] {
         let mut next_out = String::with_capacity(cleaned.len());
         let mut cur = cleaned.as_str();
@@ -1185,6 +1203,413 @@ pub fn read_remote_chat(cookie: &str, conv_id: &str) -> Result<String, ClientErr
         return Ok(format!("Percakapan {} ditemukan tetapi tidak ada teks yang bisa diekstrak.", cid));
     }
     Ok(snippets.join("\n\n---\n\n"))
+}
+
+fn collect_veo_video_candidates(val: &JsonValue, contrib: &mut Vec<String>, lh3: &mut Vec<String>) {
+    match val {
+        JsonValue::String(s) => {
+            if s.starts_with("https://contribution.usercontent.google.com/download") {
+                if !contrib.iter().any(|u| u == s) {
+                    contrib.push(s.clone());
+                }
+            } else if s.starts_with("https://lh3.googleusercontent.com/gg/")
+                || s.starts_with("https://lh3.googleusercontent.com/gg-dl/")
+            {
+                if !lh3.iter().any(|u| u == s) {
+                    lh3.push(s.clone());
+                }
+            }
+        }
+        JsonValue::Array(arr) => {
+            for item in arr {
+                collect_veo_video_candidates(item, contrib, lh3);
+            }
+        }
+        JsonValue::Object(map) => {
+            for v in map.values() {
+                collect_veo_video_candidates(v, contrib, lh3);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn download_veo_mp4(
+    cookie: &str,
+    candidates: &[String],
+    out_dir: &Path,
+) -> Result<PathBuf, ClientError> {
+    let min_cookie = extract_minimal_media_cookie(cookie);
+    if min_cookie.is_empty() {
+        return Err(ClientError::AuthExpired(
+            "missing session cookie for video download".to_string(),
+        ));
+    }
+    fs::create_dir_all(out_dir)
+        .map_err(|e| ClientError::Network(format!("create_dir_all {:?}: {}", out_dir, e)))?;
+
+    let mut last_err = String::from("no valid MP4 video found");
+    let ts = now_ms();
+
+    for (idx, target_url) in candidates.iter().enumerate() {
+        let tmp_path = out_dir.join(format!(".zragy-veo-tmp-{}-{}.bin", ts, idx));
+        let tmp_str = tmp_path.to_string_lossy().to_string();
+
+        let mut cfg = String::new();
+        cfg.push_str(&format!("url = \"{}\"\n", curl_escape_cfg(target_url)));
+        cfg.push_str("silent\n");
+        cfg.push_str("show-error\n");
+        cfg.push_str("location\n");
+        cfg.push_str("location-trusted\n");
+        cfg.push_str("max-time = 90\n");
+        cfg.push_str(&format!("output = \"{}\"\n", curl_escape_cfg(&tmp_str)));
+        cfg.push_str("write-out = \"%{http_code}\"\n");
+        cfg.push_str("user-agent = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n");
+        cfg.push_str(&format!("header = \"Cookie: {}\"\n", curl_escape_cfg(&min_cookie)));
+
+        let mut cmd = Command::new("curl");
+        cmd.arg("--config").arg("-");
+        if let Ok(ca) = env::var("SSL_CERT_FILE") {
+            if !ca.trim().is_empty() {
+                cmd.env("SSL_CERT_FILE", ca);
+            }
+        }
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                last_err = format!("spawn curl video download failed: {}", e);
+                continue;
+            }
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(cfg.as_bytes());
+        }
+        let out = match child.wait_with_output() {
+            Ok(o) => o,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp_path);
+                last_err = format!("wait curl video download failed: {}", e);
+                continue;
+            }
+        };
+        let code = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse::<u16>()
+            .unwrap_or(0);
+        if out.status.success() && code == 200 {
+            if let Ok(bytes) = fs::read(&tmp_path) {
+                if is_valid_mp4(&bytes) {
+                    let final_path = out_dir.join(format!("zragy-veo-{}.mp4", ts));
+                    if fs::rename(&tmp_path, &final_path).is_ok() {
+                        return Ok(final_path);
+                    }
+                    if fs::write(&final_path, &bytes).is_ok() {
+                        let _ = fs::remove_file(&tmp_path);
+                        return Ok(final_path);
+                    }
+                } else {
+                    last_err = format!("candidate {} is not a valid MP4 ({} bytes)", idx, bytes.len());
+                }
+            }
+        } else {
+            last_err = format!("video HTTP {}", code);
+        }
+        let _ = fs::remove_file(&tmp_path);
+    }
+
+    Err(ClientError::Network(last_err))
+}
+
+pub fn start_video_generation(
+    cookie: &str,
+    prompt: &str,
+    conv_id: &str,
+    req_id: &str,
+    resp_id: &str,
+    files: &[String],
+) -> Result<VideoGenerationResult, ClientError> {
+    let mut uploaded = Vec::new();
+    for fpath in files {
+        let trimmed = fpath.trim();
+        if !trimmed.is_empty() {
+            uploaded.push(upload_file(cookie, trimmed)?);
+        }
+    }
+    let meta = fetch_session_meta(cookie)?;
+    let inner = build_stream_inner_payload(
+        prompt,
+        conv_id,
+        req_id,
+        resp_id,
+        &uploaded,
+        Some(FEATURE_MODE_VEO),
+    );
+    let extra_headers: Vec<(&str, String)> = vec![
+        ("Origin", "https://gemini.google.com".to_string()),
+        ("Referer", "https://gemini.google.com/".to_string()),
+        ("X-Same-Domain", "1".to_string()),
+    ];
+    let reqid = (now_ms() % 900_000) + 100_000;
+    let f_req = format!("[null,{}]", JsonValue::String(inner).to_json_string());
+    let url = format!(
+        "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?bl={}&f.sid={}&_reqid={}&rt=c",
+        url_encode(&meta.build_label),
+        url_encode(&meta.session_id),
+        reqid
+    );
+    let body = format!(
+        "f.req={}&at={}&",
+        url_encode(&f_req),
+        url_encode(&meta.csrf_token)
+    );
+    let (_code, resp) = curl_request(
+        &url,
+        cookie,
+        Some(&body),
+        Some("application/x-www-form-urlencoded;charset=UTF-8"),
+        &extra_headers,
+        60,
+        None,
+        true,
+    )?;
+
+    let mut out_conv = conv_id.to_string();
+    let mut status_msg = String::new();
+    for line in resp.lines() {
+        let t = line.trim();
+        if !t.starts_with("[[") || !t.contains("wrb.fr") {
+            continue;
+        }
+        let val = match parse_json(t) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if let Some(rows) = val.as_array() {
+            for row in rows {
+                let arr = match row.as_array() {
+                    Some(a) => a,
+                    None => continue,
+                };
+                if arr.first().and_then(|v| v.as_str()) != Some("wrb.fr") {
+                    continue;
+                }
+                let payload_str = match arr.get(2).and_then(|v| v.as_str()) {
+                    Some(s) => s,
+                    None => continue,
+                };
+                let payload = match parse_json(payload_str) {
+                    Ok(p) => p,
+                    Err(_) => continue,
+                };
+                if let Some(c) = payload
+                    .as_array()
+                    .and_then(|a| a.get(1))
+                    .and_then(|v| v.as_array())
+                    .and_then(|m| m.first())
+                    .and_then(|v| v.as_str())
+                {
+                    if !c.is_empty() {
+                        out_conv = c.to_string();
+                    }
+                }
+                if let Some(s) = payload
+                    .as_array()
+                    .and_then(|a| a.get(2))
+                    .and_then(|v| v.get("7"))
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|v| v.as_str())
+                {
+                    if !s.trim().is_empty() {
+                        status_msg = s.trim().to_string();
+                    }
+                } else if let Some(s) = payload
+                    .as_array()
+                    .and_then(|a| a.get(4))
+                    .and_then(|v| v.as_array())
+                    .and_then(|cands| cands.first())
+                    .and_then(|c0| c0.as_array())
+                    .and_then(|c0| c0.get(1))
+                    .and_then(|p| p.as_array())
+                    .and_then(|p| p.first())
+                    .and_then(|v| v.as_str())
+                {
+                    if !s.trim().is_empty() {
+                        status_msg = clean_reply_text(s);
+                    }
+                }
+            }
+        }
+    }
+
+    if out_conv.is_empty() {
+        return Err(ClientError::Parse(if status_msg.is_empty() {
+            "Veo did not return a conversation_id".to_string()
+        } else {
+            status_msg
+        }));
+    }
+    Ok(VideoGenerationResult {
+        conversation_id: out_conv,
+        status: "pending".to_string(),
+        message: if status_msg.is_empty() {
+            "Video sedang dibuat oleh Google Veo di Gemini Web.".to_string()
+        } else {
+            status_msg
+        },
+        saved_path: None,
+    })
+}
+
+pub fn poll_and_download_video(
+    cookie: &str,
+    conv_id: &str,
+    max_wait_secs: u64,
+) -> Result<VideoGenerationResult, ClientError> {
+    let cid = conv_id.trim();
+    if !cid.starts_with("c_") {
+        return Err(ClientError::Parse(
+            "conversation_id must start with c_".to_string(),
+        ));
+    }
+    let start = std::time::Instant::now();
+    let deadline = std::time::Duration::from_secs(max_wait_secs);
+
+    loop {
+        let meta = fetch_session_meta(cookie)?;
+        let bare = &cid[2..];
+        let url = format!(
+            "https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=hNvQHb&source-path=%2Fapp%2F{}&bl={}&f.sid={}&rt=c",
+            url_encode(bare),
+            url_encode(&meta.build_label),
+            url_encode(&meta.session_id)
+        );
+        let inner_arg = format!(
+            "[{},10,null,1,[0],[4],null,1]",
+            JsonValue::String(cid.to_string()).to_json_string()
+        );
+        let f_req = format!(
+            "[[[\"hNvQHb\",{},null,\"generic\"]]]",
+            JsonValue::String(inner_arg).to_json_string()
+        );
+        let body = format!(
+            "f.req={}&at={}&",
+            url_encode(&f_req),
+            url_encode(&meta.csrf_token)
+        );
+        let extra_headers = vec![
+            ("Origin", "https://gemini.google.com".to_string()),
+            ("Referer", "https://gemini.google.com/".to_string()),
+            ("X-Same-Domain", "1".to_string()),
+        ];
+        let (_code, resp) = curl_request(
+            &url,
+            cookie,
+            Some(&body),
+            Some("application/x-www-form-urlencoded;charset=UTF-8"),
+            &extra_headers,
+            25,
+            None,
+            false,
+        )?;
+
+        let mut contrib_urls = Vec::new();
+        let mut lh3_urls = Vec::new();
+        let mut latest_text = String::new();
+
+        for line in resp.lines() {
+            let t = line.trim();
+            if !t.starts_with("[[") || !t.contains("hNvQHb") {
+                continue;
+            }
+            let val = match parse_json(t) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            if let Some(rows) = val.as_array() {
+                for row in rows {
+                    if let Some(arr) = row.as_array() {
+                        if arr.get(1).and_then(|v| v.as_str()) == Some("hNvQHb") {
+                            if let Some(payload_str) = arr.get(2).and_then(|v| v.as_str()) {
+                                if let Ok(payload) = parse_json(payload_str) {
+                                    collect_veo_video_candidates(
+                                        &payload,
+                                        &mut contrib_urls,
+                                        &mut lh3_urls,
+                                    );
+                                    if let Some(txt) = payload
+                                        .as_array()
+                                        .and_then(|a| a.first())
+                                        .and_then(|v| v.as_array())
+                                        .and_then(|t| t.first())
+                                        .and_then(|v| v.as_array())
+                                        .and_then(|t| t.get(3))
+                                        .and_then(|v| v.as_array())
+                                        .and_then(|a| a.first())
+                                        .and_then(|v| v.as_array())
+                                        .and_then(|a| a.first())
+                                        .and_then(|v| v.as_array())
+                                        .and_then(|a| a.get(1))
+                                        .and_then(|v| v.as_array())
+                                        .and_then(|a| a.first())
+                                        .and_then(|v| v.as_str())
+                                    {
+                                        latest_text = txt.to_string();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut candidates = contrib_urls;
+        for u in lh3_urls {
+            if !candidates.iter().any(|c| c == &u) {
+                candidates.push(u);
+            }
+        }
+
+        if !candidates.is_empty() {
+            if let Ok(saved_path) = download_veo_mp4(cookie, &candidates, &video_output_dir()) {
+                return Ok(VideoGenerationResult {
+                    conversation_id: cid.to_string(),
+                    status: "ready".to_string(),
+                    message: "Video Veo berhasil dibuat dan diunduh.".to_string(),
+                    saved_path: Some(saved_path.to_string_lossy().to_string()),
+                });
+            }
+        }
+
+        let lower = latest_text.to_ascii_lowercase();
+        if !lower.is_empty()
+            && !lower.contains("generating your video")
+            && !lower.contains("video is ready")
+            && !lower.contains("check back")
+            && !lower.contains("generated_video_content")
+        {
+            return Ok(VideoGenerationResult {
+                conversation_id: cid.to_string(),
+                status: "failed".to_string(),
+                message: clean_reply_text(&latest_text),
+                saved_path: None,
+            });
+        }
+
+        if start.elapsed() >= deadline {
+            return Ok(VideoGenerationResult {
+                conversation_id: cid.to_string(),
+                status: "pending".to_string(),
+                message: "Video masih dirender di Gemini Web. Panggil lagi `zragy_generate_video` dengan `conversation_id` ini untuk mengecek dan mengunduh.".to_string(),
+                saved_path: None,
+            });
+        }
+        std::thread::sleep(std::time::Duration::from_secs(8));
+    }
 }
 
 fn collect_chat_turns(payload: &JsonValue, out: &mut Vec<String>) {
