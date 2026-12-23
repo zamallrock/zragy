@@ -2,9 +2,45 @@
   <img src="assets/logo.png" alt="ZRagy Logo" width="380" />
 </p>
 
-# ZRagy (`v1.2.0-zr`)
+<h1 align="center">ZRagy</h1>
 
-Clean-room **Pure Rust** (`std`-only, zero external crates, Apache-2.0) plugin that connects your **Gemini Web** account quota (Free, Pro, or Ultra) directly to **Antigravity ZR for Android (no root)** and **Antigravity Desktop**.
+<p align="center">
+  Clean-room <strong>Pure Rust</strong> (<code>std</code>-only, zero external crates) plugin connecting your <strong>Gemini Web</strong> account quota (Free, Pro, or Ultra) to <strong>Antigravity Desktop (macOS, Linux, Windows)</strong> and <strong>Antigravity ZR (Android)</strong>.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/version-1.2.0--zr-6D28D9" alt="v1.2.0-zr">
+  <img src="https://img.shields.io/badge/Desktop%20%2B%20Android-compatible-0E7490" alt="Desktop and Android">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-FBBF24" alt="Apache 2.0 License"></a>
+</p>
+
+---
+
+## Install
+
+### Antigravity Desktop (macOS, Linux, Windows)
+
+```bash
+agy plugin install https://github.com/zamallrock/zragy
+```
+
+On first run, ZRagy automatically fetches the prebuilt native binary for your OS/CPU (or compiles locally via `cargo` if available, zero external crates).
+
+Then connect your Gemini Web account:
+
+```bash
+~/.config/zragy/bin/zragy account import-cookies /path/to/cookies.txt --email you@gmail.com
+~/.config/zragy/bin/zragy sync
+```
+
+### Antigravity ZR (Android)
+
+The Android ARM64 Marketplace package is maintained separately in **[antigravity-android-zr-plugins](https://github.com/zamallrock/antigravity-android-zr-plugins)**:
+
+1. Open **Antigravity ZR** on Android.
+2. Go to **Plugins > Marketplace > Built for Antigravity ZR**.
+3. Tap **Add** on **ZRagy** (precompiled ARM64 binaries, zero extra downloads).
+4. Open **Settings > Application ZR > Gemini Web (ZRagy)** and sign in via the built-in WebView.
 
 ---
 
@@ -12,8 +48,8 @@ Clean-room **Pure Rust** (`std`-only, zero external crates, Apache-2.0) plugin t
 
 - **Save local Antigravity quota:** Offload daily chat, web research, image generation, video generation, and document/image analysis to your Gemini Web account without paid API keys.
 - **Two-way context handoff:** Discuss and plan in Gemini Web (bound 1-to-1 to your Antigravity conversation ID), then run `/zragy-off` when you need local file edits, builds, or tests so the local model continues with full context.
-- **Simple login and multi-account failover:** Sign in directly through the built-in Android WebView (no manual cookie extraction required, with `cookies.txt` fallback for Desktop and advanced users). Switch accounts with one tap and fail over automatically on HTTP `429`.
-- **Lightweight and modular:** Three small stripped Rust binaries linked only to `libc.so` and `libdl.so`. When the plugin is not installed or disabled, its Settings card stays hidden.
+- **Multi-account switching and failover:** Switch connected accounts cleanly (one tap with a green active dot on Android, or `zragy account use` on Desktop) with automatic HTTP `429` failover.
+- **Lightweight and modular:** Three small stripped Rust binaries linked only to `libc.so` and `libdl.so` on Linux/Android.
 
 ---
 
@@ -36,65 +72,9 @@ Clean-room **Pure Rust** (`std`-only, zero external crates, Apache-2.0) plugin t
 
 | Binary | Role |
 | :--- | :--- |
-| `bin/zragy` | CLI for status, model sync, dynamic skill sync, chat, Nano Banana 3, Google Veo, history, config, and account management. |
-| `bin/zragy-hook` | `PreInvocation` hook emitting strict `PreInvocationHookResult` protojson with `invocationNum == 0` debouncing, subagent/wakeup guards, and 0-token local commands (`/zragy-off`, `/zragy-status`, `/zragy-reset`). |
-| `bin/zragy-mcp` | JSON-RPC 2.0 MCP stdio server exposing 9 tools for relay chat, media generation, model sync, account switching, and chat history. |
-
----
-
-## Installation
-
-### Antigravity Desktop (macOS, Linux)
-
-```bash
-agy plugin install https://github.com/zamallrock/zragy
-```
-
-On first run, ZRagy automatically downloads the prebuilt native binary for your OS/CPU (or compiles locally via `cargo` if available, zero external crates).
-
-Then connect your Gemini Web account:
-
-```bash
-~/.config/zragy/bin/zragy account import-cookies /path/to/cookies.txt --email you@gmail.com
-~/.config/zragy/bin/zragy sync
-```
-
-### Antigravity ZR (Android)
-
-Install **ZRagy** directly from **Plugins > Marketplace**, then open **Settings > Application ZR > Gemini Web (ZRagy)** to sign in via WebView.
-
-### Manual / Build from Source
-
-Requirements: Rust toolchain (`rustc` / `cargo`), Python 3, and `curl`. Zero external crates are needed.
-
-```bash
-git clone https://github.com/zamallrock/zragy.git
-cd zragy
-# On Android where /storage/emulated/0 is noexec:
-# export CARGO_TARGET_DIR="$PREFIX/tmp/zragy-target"
-cargo test && cargo build --release && python3 pack_plugin.py
-```
-
-Pass `--stage dist/zragy-plugin` to `pack_plugin.py` if you want an unpacked directory for offline `agy plugin install ./dist/zragy-plugin`.
-
----
-
-## Account Setup & Login
-
-### Android (Recommended, Automatic WebView)
-1. Open **Settings > Application ZR > Gemini Web (ZRagy)**.
-2. Tap **+ Tambah Akun Gemini Web** and sign in to your Google account in the WebView.
-3. ZRagy automatically detects your email, stores session credentials with `0600` permissions, and syncs available models and dynamic slash commands.
-4. The currently active account is marked with a **green dot**. Tap any connected account row to switch instantly (its model slash commands update automatically).
-5. Optional: toggle **Aktif otomatis di chat baru** to enable Auto Mode on new chats.
-
-### Desktop or Advanced (`cookies.txt`)
-1. Export your `.google.com` cookies in Netscape `cookies.txt` format (or use **Opsi lanjutan: Impor cookies.txt** on Android).
-2. Import and sync:
-   ```bash
-   zragy account import-cookies /path/to/cookies.txt --email you@gmail.com
-   zragy sync
-   ```
+| `zragy` | CLI for status, model sync, dynamic skill sync, chat, Nano Banana 3, Google Veo, history, config, and account management. |
+| `zragy-hook` | `PreInvocation` hook emitting strict `PreInvocationHookResult` protojson with `invocationNum == 0` debouncing, subagent/wakeup guards, and 0-token local commands (`/zragy-off`, `/zragy-status`, `/zragy-reset`). |
+| `zragy-mcp` | JSON-RPC 2.0 MCP stdio server exposing 9 tools for relay chat, media generation, model sync, account switching, and chat history. |
 
 ---
 
@@ -171,11 +151,27 @@ zragy account import-cookies /path/to/cookies.txt --email you@gmail.com
 
 ## Output & Storage Paths
 
-| Data | Android Path | Desktop Path |
+| Data | Desktop Path | Android Path |
 | :--- | :--- | :--- |
-| Config, accounts, relay bindings | `$HOME/.config/zragy/` | `~/.config/zragy/` |
-| Generated images (Nano Banana 3) | `/storage/emulated/0/Pictures/ZRagy/` | `~/Pictures/ZRagy/` |
-| Generated videos (Google Veo) | `/storage/emulated/0/Movies/ZRagy/` | `~/Movies/ZRagy/` |
+| Config, accounts, relay bindings | `~/.config/zragy/` | `$HOME/.config/zragy/` |
+| Generated images (Nano Banana 3) | `~/Pictures/ZRagy/` | `/storage/emulated/0/Pictures/ZRagy/` |
+| Generated videos (Google Veo) | `~/Movies/ZRagy/` | `/storage/emulated/0/Movies/ZRagy/` |
+
+---
+
+## Build from Source
+
+Requirements: Rust toolchain (`rustc` / `cargo`), Python 3, and `curl`. Zero external crates are needed.
+
+```bash
+git clone https://github.com/zamallrock/zragy.git
+cd zragy
+# On Android where /storage/emulated/0 is noexec:
+# export CARGO_TARGET_DIR="$PREFIX/tmp/zragy-target"
+cargo test && cargo build --release && python3 pack_plugin.py
+```
+
+Pass `--stage dist/zragy-plugin` to `pack_plugin.py` if you want an unpacked directory for offline `agy plugin install ./dist/zragy-plugin`.
 
 ---
 
@@ -192,12 +188,12 @@ zragy account import-cookies /path/to/cookies.txt --email you@gmail.com
 ## Troubleshooting
 
 - **Model slash commands do not match the active account:** Run `zragy sync` (if newly logged in) or `zragy sync-skills`, or tap the account row in Android Settings.
-- **Generated image returns HTTP 403 or fails to download:** Refresh your session by signing in again through Android Settings WebView (or re-importing fresh `cookies.txt`).
+- **Generated image returns HTTP 403 or fails to download:** Refresh your session by re-importing fresh `cookies.txt` (or signing in again through Android Settings WebView).
 - **Veo video is still `pending` after timeout:** Run `zragy veo-fetch <conversation_id>` (or call `zragy_generate_video` with `conversation_id`) to finish polling and download the `.mp4`.
-- **Auto Mode triggered on an unwanted chat:** Use `/zragy-off` inside that chat (it locks `explicit_off = true` so Auto Mode will not re-enable it), or turn off **Aktif otomatis di chat baru** in Settings.
+- **Auto Mode triggered on an unwanted chat:** Use `/zragy-off` inside that chat (it locks `explicit_off = true` so Auto Mode will not re-enable it), or turn off Auto Mode in Settings.
 
 ---
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE).
+Copyright 2026 zamallrock. Licensed under the [Apache License 2.0](LICENSE).
