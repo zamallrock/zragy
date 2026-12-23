@@ -544,3 +544,236 @@ pub fn parse_netscape_cookies_txt(raw: &str) -> Result<String, String> {
     }
     Ok(pairs.join("; "))
 }
+
+const CORE_STATIC_SKILLS: &[&str] = &[
+    "zragy",
+    "zragy-banana",
+    "zragy-off",
+    "zragy-reset",
+    "zragy-status",
+];
+const LEGACY_STATIC_MODEL_SKILLS: &[&str] = &["zragy-auto", "zragy-helium", "zragy-neon"];
+const RESERVED_MODEL_SLUGS: &[&str] = &[
+    "",
+    "off",
+    "status",
+    "reset",
+    "banana",
+    "nano-banana",
+    "nanobanana",
+    "image",
+    "imagen",
+];
+const DYNAMIC_SKILL_MARKER: &str = "<!-- zragy-dynamic-model -->";
+
+pub fn sanitize_skill_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            out.push(lower);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+pub fn resolve_skills_dir() -> Option<PathBuf> {
+    if let Ok(custom) = env::var("ZRAGY_SKILLS_DIR") {
+        let t = custom.trim();
+        if !t.is_empty() {
+            return Some(PathBuf::from(t));
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(bin_dir) = exe.parent() {
+            if bin_dir.file_name().and_then(|n| n.to_str()) == Some("bin") {
+                if let Some(plugin_root) = bin_dir.parent() {
+                    if plugin_root.join("plugin.json").is_file()
+                        || plugin_root.join("skills").is_dir()
+                    {
+                        return Some(plugin_root.join("skills"));
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(home) = env::var("HOME").or_else(|_| env::var("USERPROFILE")) {
+        let h = PathBuf::from(home);
+        let gemini_plugin = h.join(".gemini").join("config").join("plugins").join("zragy");
+        if gemini_plugin.is_dir() {
+            return Some(gemini_plugin.join("skills"));
+        }
+        let agents_plugin = h.join(".agents").join("plugins").join("zragy");
+        if agents_plugin.is_dir() {
+            return Some(agents_plugin.join("skills"));
+        }
+    }
+    None
+}
+
+fn collect_desired_model_skills(models: &[ModelInfo]) -> Vec<(String, String, String)> {
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    for m in models {
+        let slug = sanitize_skill_slug(if m.slug.trim().is_empty() {
+            &m.display_name
+        } else {
+            &m.slug
+        });
+        if RESERVED_MODEL_SLUGS.contains(&slug.as_str()) {
+            continue;
+        }
+        if out.iter().any(|(s, _, _)| s == &slug) {
+            continue;
+        }
+        let disp = if m.display_name.trim().is_empty() {
+            slug.clone()
+        } else {
+            m.display_name.trim().to_string()
+        };
+        out.push((slug, disp, m.mode_id.clone()));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+fn compute_skills_signature(
+    active_id: &str,
+    email: &str,
+    desired: &[(String, String, String)],
+) -> String {
+    let mut parts = vec![active_id.to_string(), email.to_string()];
+    for (slug, disp, mid) in desired {
+        parts.push(format!("{}:{}:{}", slug, disp, mid));
+    }
+    parts.join("|")
+}
+
+fn skills_sig_path(base: &Path) -> PathBuf {
+    base.join(".skills-sync-sig")
+}
+
+pub fn sync_dynamic_model_skills(
+    base: &Path,
+    skills_dir_override: Option<&Path>,
+) -> Result<usize, String> {
+    let skills_dir = match skills_dir_override.map(PathBuf::from).or_else(resolve_skills_dir) {
+        Some(d) => d,
+        None => return Ok(0),
+    };
+    let cfg = load_config(base);
+    let accounts = load_accounts(base);
+    let active = accounts
+        .iter()
+        .find(|a| !cfg.active_account_id.is_empty() && a.id == cfg.active_account_id)
+        .or_else(|| accounts.first());
+
+    let (active_id, active_email, active_label, desired) = match active {
+        Some(a) => {
+            let lbl = if a.email.trim().is_empty() {
+                a.id.clone()
+            } else {
+                a.email.trim().to_string()
+            };
+            (
+                a.id.clone(),
+                a.email.clone(),
+                lbl,
+                collect_desired_model_skills(&a.available_models),
+            )
+        }
+        None => (String::new(), String::new(), String::new(), Vec::new()),
+    };
+
+    fs::create_dir_all(&skills_dir)
+        .map_err(|e| format!("create_dir_all {:?}: {}", skills_dir, e))?;
+
+    if let Ok(entries) = fs::read_dir(&skills_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let dir_name = match path.file_name().and_then(|n| n.to_str()) {
+                Some(n) => n,
+                None => continue,
+            };
+            if CORE_STATIC_SKILLS.contains(&dir_name) || !dir_name.starts_with("zragy-") {
+                continue;
+            }
+            let slug = &dir_name["zragy-".len()..];
+            if desired.iter().any(|(s, _, _)| s == slug) {
+                continue;
+            }
+            let skill_md = path.join("SKILL.md");
+            let is_dynamic = fs::read_to_string(&skill_md)
+                .map(|s| s.contains(DYNAMIC_SKILL_MARKER))
+                .unwrap_or(false);
+            let is_legacy = LEGACY_STATIC_MODEL_SKILLS.contains(&dir_name);
+            if is_dynamic || is_legacy {
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
+    }
+
+    for (slug, disp, _mid) in &desired {
+        let dir = skills_dir.join(format!("zragy-{}", slug));
+        fs::create_dir_all(&dir).map_err(|e| format!("create_dir_all {:?}: {}", dir, e))?;
+        let content = format!(
+            "---\n\
+             name: zragy-{slug}\n\
+             description: Enable ZRagy Gemini Web relay using the {disp} model (active account: {lbl}).\n\
+             ---\n\n\
+             {marker}\n\
+             # /zragy-{slug}\n\n\
+             Activate ZRagy Gemini Web relay with model `{slug}` (`{disp}`, synced from active account `{lbl}`).\n\
+             Delegate the user prompt to a lightweight `flash_lite` subagent calling MCP `zragy_relay_chat` with `model=\"{slug}\"` (or MCP `zragy_generate_image` for image generation/editing).\n",
+            slug = slug,
+            disp = disp,
+            lbl = active_label,
+            marker = DYNAMIC_SKILL_MARKER,
+        );
+        let file = dir.join("SKILL.md");
+        fs::write(&file, content).map_err(|e| format!("write {:?}: {}", file, e))?;
+    }
+
+    let sig = compute_skills_signature(&active_id, &active_email, &desired);
+    let _ = write_atomic_0600(&skills_sig_path(base), &sig);
+    Ok(desired.len())
+}
+
+pub fn sync_dynamic_model_skills_if_changed(base: &Path) -> Result<bool, String> {
+    let skills_dir = match resolve_skills_dir() {
+        Some(d) => d,
+        None => return Ok(false),
+    };
+    let cfg = load_config(base);
+    let accounts = load_accounts(base);
+    let active = accounts
+        .iter()
+        .find(|a| !cfg.active_account_id.is_empty() && a.id == cfg.active_account_id)
+        .or_else(|| accounts.first());
+    let (active_id, active_email, desired) = match active {
+        Some(a) => (
+            a.id.clone(),
+            a.email.clone(),
+            collect_desired_model_skills(&a.available_models),
+        ),
+        None => (String::new(), String::new(), Vec::new()),
+    };
+    let sig = compute_skills_signature(&active_id, &active_email, &desired);
+    let stored = fs::read_to_string(skills_sig_path(base)).unwrap_or_default();
+    if stored == sig
+        && desired
+            .iter()
+            .all(|(s, _, _)| skills_dir.join(format!("zragy-{}", s)).join("SKILL.md").is_file())
+    {
+        return Ok(false);
+    }
+    let _ = sync_dynamic_model_skills(base, Some(&skills_dir))?;
+    Ok(true)
+}

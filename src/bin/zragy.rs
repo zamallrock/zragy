@@ -10,16 +10,17 @@ use zragy::gemini_client::{
 use zragy::storage::{
     account_id_from_email, current_day_key, load_accounts, load_config, now_ms,
     parse_netscape_cookies_txt, pick_ready_account, record_usage, remove_account, save_account,
-    save_config, zragy_home, Account,
+    save_config, sync_dynamic_model_skills, zragy_home, Account,
 };
 
 fn usage() {
     eprintln!(
-        "zragy 1.1.1-zr (Pure Rust)\n\
+        "zragy 1.1.2-zr (Pure Rust)\n\
          Usage:\n\
            zragy version\n\
            zragy status\n\
            zragy sync\n\
+           zragy sync-skills\n\
            zragy chat [--file <path>]... <prompt>\n\
            zragy banana [--file <path>]... <prompt>\n\
            zragy history [list|read <c_xxx>]\n\
@@ -42,7 +43,7 @@ fn main() {
 
     match args[0].as_str() {
         "version" | "--version" | "-V" => {
-            println!("zragy 1.1.1-zr");
+            println!("zragy 1.1.2-zr");
         }
         "status" => {
             let cfg = load_config(&base);
@@ -99,7 +100,18 @@ fn main() {
             if ok == 0 {
                 process::exit(1);
             }
+            match sync_dynamic_model_skills(&base, None) {
+                Ok(n) => println!("synced_skills: {}", n),
+                Err(e) => eprintln!("sync_skills warning: {}", e),
+            }
         }
+        "sync-skills" => match sync_dynamic_model_skills(&base, None) {
+            Ok(n) => println!("synced_skills: {}", n),
+            Err(e) => {
+                eprintln!("sync_skills failed: {}", e);
+                process::exit(1);
+            }
+        },
         "config" => {
             if args.len() < 4 || args[1] != "set" {
                 usage();
@@ -174,6 +186,7 @@ fn main() {
                                 eprintln!("save config failed: {}", e);
                                 process::exit(1);
                             }
+                            let _ = sync_dynamic_model_skills(&base, None);
                             println!("active: {}", acc.email);
                         }
                         None => {
@@ -191,7 +204,10 @@ fn main() {
                         }
                     };
                     match remove_account(&base, target) {
-                        Ok(true) => println!("removed: {}", target),
+                        Ok(true) => {
+                            let _ = sync_dynamic_model_skills(&base, None);
+                            println!("removed: {}", target);
+                        }
                         Ok(false) => {
                             eprintln!("Account not found: {}", target);
                             process::exit(1);

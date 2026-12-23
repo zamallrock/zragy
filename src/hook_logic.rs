@@ -3,6 +3,7 @@
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
     load_accounts, load_config, load_relay, now_ms, pick_ready_account, relay_exists, save_relay,
+    sync_dynamic_model_skills_if_changed,
 };
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -124,6 +125,9 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
     if !parent_conv.is_empty() {
         return "{}".to_string();
     }
+
+    // Fast (<1ms when unchanged) dynamic model skill sync following active account.
+    let _ = sync_dynamic_model_skills_if_changed(base);
 
     let conv_id = input
         .get("conversationId")

@@ -7,7 +7,7 @@ description: Route chat, image generation, multimodal Vision/file analysis, web 
 
 - `/zragy` — Enable Gemini Web relay for this conversation using `auto-best`.
 - `/zragy-banana` — Lock Gemini Web to **Nano Banana 3** (`FEATURE_MODE_IMAGE_GENERATION = 14`) for image generation and editing via MCP `zragy_generate_image`.
-- `/zragy-<slug>` — Enable relay with a specific synced model (for example `/zragy-helium`, `/zragy-neon`, `/zragy-carbon`).
+- `/zragy-<slug>` — Enable relay with a specific synced model (generated dynamically from the currently active account's models, including Free, Pro, and Ultra models such as `carbon`, `deep-think`, `ultra`, `otomatis`, etc.).
 - `/zragy-off` — Turn off relay and return immediately to the local Antigravity model (keeps the bound Gemini Web conversation ID intact).
 - `/zragy status` — Show ON/OFF status, active account email, model, local daily request count, and binding state.
 - `/zragy reset` — Clear the bound Gemini Web conversation ID and start fresh in this chat.

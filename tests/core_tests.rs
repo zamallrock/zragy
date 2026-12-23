@@ -11,8 +11,9 @@ use zragy::json::parse_json;
 use zragy::mcp::handle_rpc_line;
 use zragy::storage::{
     account_id_from_email, current_day_key, load_accounts, load_config, load_relay,
-    mark_rate_limited_429, now_ms, parse_netscape_cookies_txt, pick_ready_account, save_account,
-    save_config, save_relay, write_atomic_0600, Account, Config,
+    mark_rate_limited_429, now_ms, parse_netscape_cookies_txt, pick_ready_account, remove_account,
+    save_account, save_config, save_relay, sync_dynamic_model_skills, write_atomic_0600, Account,
+    Config, ModelInfo,
 };
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -164,11 +165,11 @@ fn test_mcp_initialize_and_tools_list() {
 
 #[test]
 fn test_model_parser_and_email_extract() {
-    let sample = r#"[[["wrb.fr","otAQ7b","[[[\"0123456789abcdef\",\"Gemini Helium\"],[\"fedcba9876543210\",\"Gemini Carbon\"]]]"]]]"#;
+    let sample = r#"[[["wrb.fr","otAQ7b","[[[\"0123456789abcdef\",\"Gemini Helium\"],[\"fedcba9876543210\",\"Gemini Carbon\"],[\"1111222233334444\",\"Gemini Deep Think\"]]]"]]]"#;
     let models = parse_models_from_batchexecute(sample);
-    assert_eq!(models.len(), 2);
+    assert_eq!(models.len(), 3);
     let best = pick_model(&models, "auto-best").expect("auto-best");
-    assert_eq!(best.slug, "gemini-carbon");
+    assert_eq!(best.slug, "gemini-deep-think");
 
     let html = r#"<script>window.x={"oPEP7c":"tester@gmail.com"};</script>"#;
     assert_eq!(extract_email_from_html(html).as_deref(), Some("tester@gmail.com"));
@@ -528,5 +529,126 @@ fn test_zragy_banana_slash_command_locks_generate_image() {
     let st = load_relay(&dir, "b1", "auto-best");
     assert!(st.relay_enabled);
     assert_eq!(st.model, "banana");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_dynamic_model_skills_follow_active_account_including_ultra() {
+    let dir = temp_dir("dynamic-skills");
+    let skills_dir = dir.join("skills");
+    for core in ["zragy", "zragy-banana", "zragy-off", "zragy-reset", "zragy-status"] {
+        let d = skills_dir.join(core);
+        fs::create_dir_all(&d).expect("mkdir core");
+        fs::write(d.join("SKILL.md"), format!("core {}", core)).expect("write core");
+    }
+    // Simulate legacy static model folders that must be cleaned automatically.
+    for leg in ["zragy-auto", "zragy-helium", "zragy-neon"] {
+        let d = skills_dir.join(leg);
+        fs::create_dir_all(&d).expect("mkdir legacy");
+        fs::write(d.join("SKILL.md"), "legacy").expect("write legacy");
+    }
+
+    let mk = |mid: &str, slug: &str, name: &str, tier: u32| ModelInfo {
+        mode_id: mid.to_string(),
+        slug: slug.to_string(),
+        display_name: name.to_string(),
+        tier,
+    };
+
+    let acc_free = Account {
+        id: account_id_from_email("free-id@gmail.com"),
+        email: "free-id@gmail.com".to_string(),
+        cookie: "SID=1".to_string(),
+        available_models: vec![
+            mk("8c46e95b1a07cecc", "otomatis", "Otomatis", 85),
+            mk("56fdd199312815e2", "helium", "Helium", 75),
+            mk("e6fa609c3fa255c0", "neon", "Neon", 65),
+        ],
+        active_mode_id: String::new(),
+        cooldown_until_ms: 0,
+        requests_today: 0,
+        chars_sent_today: 0,
+        chars_recv_today: 0,
+        day_key: current_day_key(),
+    };
+    let acc_ultra = Account {
+        id: account_id_from_email("ultra@gmail.com"),
+        email: "ultra@gmail.com".to_string(),
+        cookie: "SID=2".to_string(),
+        available_models: vec![
+            mk("8c46e95b1a07cecc", "auto", "Auto", 85),
+            mk("56fdd199312815e2", "helium", "Helium", 75),
+            mk("e6fa609c3fa255c0", "neon", "Neon", 65),
+            mk("aaaa1111bbbb2222", "carbon", "Carbon", 90),
+            mk("cccc3333dddd4444", "deep-think", "Deep Think", 95),
+            mk("eeee5555ffff6666", "ultra", "Ultra", 90),
+        ],
+        active_mode_id: String::new(),
+        cooldown_until_ms: 0,
+        requests_today: 0,
+        chars_sent_today: 0,
+        chars_recv_today: 0,
+        day_key: current_day_key(),
+    };
+    save_account(&dir, &acc_free).expect("save free");
+    save_account(&dir, &acc_ultra).expect("save ultra");
+
+    // 1. Active = Free (Indonesian)
+    save_config(
+        &dir,
+        &Config {
+            default_model: "auto-best".to_string(),
+            default_relay: false,
+            active_account_id: acc_free.id.clone(),
+        },
+    )
+    .expect("save cfg free");
+    assert_eq!(sync_dynamic_model_skills(&dir, Some(&skills_dir)).expect("sync free"), 3);
+    for s in ["zragy-otomatis", "zragy-helium", "zragy-neon"] {
+        assert!(skills_dir.join(s).join("SKILL.md").is_file(), "missing {}", s);
+    }
+    for s in ["zragy-auto", "zragy-carbon", "zragy-deep-think", "zragy-ultra"] {
+        assert!(!skills_dir.join(s).exists(), "unexpected {}", s);
+    }
+
+    // 2. Switch active = Ultra
+    save_config(
+        &dir,
+        &Config {
+            default_model: "auto-best".to_string(),
+            default_relay: false,
+            active_account_id: acc_ultra.id.clone(),
+        },
+    )
+    .expect("save cfg ultra");
+    assert_eq!(sync_dynamic_model_skills(&dir, Some(&skills_dir)).expect("sync ultra"), 6);
+    for s in [
+        "zragy-auto",
+        "zragy-helium",
+        "zragy-neon",
+        "zragy-carbon",
+        "zragy-deep-think",
+        "zragy-ultra",
+    ] {
+        let md = fs::read_to_string(skills_dir.join(s).join("SKILL.md")).expect("read ultra skill");
+        assert!(md.contains("<!-- zragy-dynamic-model -->"));
+    }
+    assert!(!skills_dir.join("zragy-otomatis").exists());
+
+    // 3. Remove all accounts -> only 5 core static skills remain
+    let _ = remove_account(&dir, &acc_free.id);
+    let _ = remove_account(&dir, &acc_ultra.id);
+    assert_eq!(sync_dynamic_model_skills(&dir, Some(&skills_dir)).expect("sync empty"), 0);
+    let mut dirs: Vec<String> = fs::read_dir(&skills_dir)
+        .expect("read skills dir")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    dirs.sort();
+    assert_eq!(
+        dirs,
+        vec!["zragy", "zragy-banana", "zragy-off", "zragy-reset", "zragy-status"]
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }

@@ -347,13 +347,17 @@ fn collect_models_recursive(val: &JsonValue, out: &mut Vec<ModelInfo>) {
 }
 
 fn infer_tier(slug: &str) -> u32 {
-    if slug.contains("carbon") || slug.contains("ultra") {
+    if slug.contains("deep-think") || slug.contains("deepthink") {
+        95
+    } else if slug.contains("carbon") || slug.contains("ultra") {
         90
     } else if slug == "auto" || slug == "otomatis" {
         85
+    } else if slug.contains("pro") || slug.contains("thinking") {
+        80
     } else if slug.contains("helium") || slug.contains("flash") {
         75
-    } else if slug.contains("neon") || slug.contains("pro") {
+    } else if slug.contains("neon") {
         65
     } else {
         60

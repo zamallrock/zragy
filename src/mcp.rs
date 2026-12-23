@@ -7,7 +7,7 @@ use crate::gemini_client::{
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
     load_accounts, load_config, load_relay, mark_rate_limited_429, now_ms, pick_ready_account,
-    record_usage, remove_account, save_config, save_relay, zragy_home,
+    record_usage, remove_account, save_config, save_relay, sync_dynamic_model_skills, zragy_home,
 };
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -272,7 +272,10 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                     {
                         cfg.active_account_id = acc.id.clone();
                         match save_config(base, &cfg) {
-                            Ok(_) => text_result(&format!("Active account set to {}", acc.email), false),
+                            Ok(_) => {
+                                let _ = sync_dynamic_model_skills(base, None);
+                                text_result(&format!("Active account set to {}", acc.email), false)
+                            }
                             Err(e) => text_result(&e, true),
                         }
                     } else {
@@ -285,7 +288,10 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
                     match remove_account(base, target) {
-                        Ok(true) => text_result(&format!("Removed account {}", target), false),
+                        Ok(true) => {
+                            let _ = sync_dynamic_model_skills(base, None);
+                            text_result(&format!("Removed account {}", target), false)
+                        }
                         Ok(false) => text_result(&format!("Account not found: {}", target), true),
                         Err(e) => text_result(&e, true),
                     }
@@ -342,6 +348,7 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                         }
                     }
                 }
+                let _ = sync_dynamic_model_skills(base, None);
                 let res = obj(vec![
                     ("synced", JsonValue::Number(synced as f64)),
                     ("total", JsonValue::Number(accounts.len() as f64)),
@@ -704,7 +711,7 @@ pub fn handle_rpc_line(base: &Path, line: &str) -> Option<String> {
                 "serverInfo",
                 obj(vec![
                     ("name", JsonValue::String("zragy".to_string())),
-                    ("version", JsonValue::String("1.1.1-zr".to_string())),
+                    ("version", JsonValue::String("1.1.2-zr".to_string())),
                 ]),
             ),
         ]),
