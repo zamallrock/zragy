@@ -33,7 +33,9 @@
 agy plugin install https://github.com/zamallrock/zragy
 ```
 
-On first run, `scripts/zragy-run.sh` automatically fetches the prebuilt native binary for your OS/CPU (or compiles locally via `cargo` if available, zero external crates). Native Windows binaries (`zragy-windows-x86_64.zip`) are also published on GitHub Releases.
+On **macOS / Linux**, `scripts/zragy-run.sh` automatically fetches the prebuilt native binary for your OS/CPU (or compiles locally via `cargo` if available, zero external crates).
+
+On **Windows**, run **`/zragy-setup`** once after installing (or run `scripts\zragy-setup.cmd`) to download `zragy-windows-x86_64.zip` and automatically configure `hooks.json` and `mcp_config.json` to launch `zragy-hook.exe` / `zragy-mcp.exe` directly (no `sh`, Git Bash, or `PATH` changes needed), then restart Antigravity Desktop.
 
 **Login & Multi-Account (Desktop):**
 - **Automatic Browser Login (Recommended):** Type `/zragy-login` in chat (or run `~/.config/zragy/bin/zragy login`). Opens an isolated Chrome/Chromium/Edge/Brave window to `https://gemini.google.com/app`, captures session cookies via loopback CDP, closes the browser automatically, saves credentials (`0600`), and syncs dynamic model slash commands.
