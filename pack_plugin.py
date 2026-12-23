@@ -16,6 +16,7 @@ FILES = [
     ("mcp_config.json", "mcp_config.json", 0o644),
     ("LICENSE", "LICENSE", 0o644),
     ("README.md", "README.md", 0o644),
+    ("assets/logo.png", "assets/logo.png", 0o644),
     ("rules/AGENTS.md", "rules/AGENTS.md", 0o644),
     (os.path.join(RELEASE_DIR, "zragy"), "bin/zragy", 0o755),
     (os.path.join(RELEASE_DIR, "zragy-hook"), "bin/zragy-hook", 0o755),
