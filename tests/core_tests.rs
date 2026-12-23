@@ -491,10 +491,11 @@ fn test_hook_instruction_routes_images_and_files_to_zragy() {
         r#"{"conversationId":"img1","invocationNum":0,"initialNumSteps":1,"lastUserInput":"Buatkan gambar logo ZR ungu"}"#,
     );
     assert!(out.contains("zragy_relay_chat"));
-    assert!(out.contains("files"));
-    assert!(out.contains("image-generator"));
-    assert!(out.contains("search_web"));
-    assert!(!out.contains("/zragy-off` agar model Antigravity lokal"));
+    assert!(out.contains("zragy_generate_image"));
+    assert!(out.contains("zragy_zragy"));
+    assert!(out.contains("ZRagy Plugin Rules"));
+    assert!(!out.contains('\u{2014}'));
+    assert!(!out.contains("run `/zragy-off`"));
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -528,7 +529,9 @@ fn test_zragy_banana_slash_command_locks_generate_image() {
     );
     assert!(out.contains("zragy_generate_image"));
     assert!(out.contains("Nano Banana 3"));
-    assert!(out.contains("image-generator"));
+    assert!(out.contains("zragy_zragy"));
+    assert!(out.contains("ZRagy Plugin Rules"));
+    assert!(!out.contains('\u{2014}'));
     let st = load_relay(&dir, "b1", "auto-best");
     assert!(st.relay_enabled);
     assert_eq!(st.model, "banana");
@@ -1028,12 +1031,34 @@ fn test_hook_instructions_always_specify_zragy_zragy_server_name() {
             ),
         );
         assert!(out.contains("zragy_zragy"), "missing zragy_zragy for {}: {}", input, out);
+        assert!(!out.contains('\u{2014}'), "unexpected em dash for {}: {}", input, out);
+        let parsed = parse_json(&out).expect("valid hook json");
+        let msg = parsed
+            .get("injectSteps")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .and_then(|s| s.get("systemMessage"))
+            .and_then(|s| s.get("systemMessage"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("");
+        assert!(msg.len() < 260, "hook message too long ({} chars) for {}: {}", msg.len(), input, msg);
     }
-    // Follow-up message while relay is enabled must also specify zragy_zragy
+    // Follow-up message while relay is enabled must also specify zragy_zragy and remain concise
     let follow = handle_pre_invocation(
         &dir,
         r#"{"conversationId":"sn1","invocationNum":0,"lastUserInput":"apa kabar"}"#,
     );
     assert!(follow.contains("zragy_zragy"), "missing zragy_zragy on follow-up: {}", follow);
+    assert!(!follow.contains('\u{2014}'));
+    let parsed = parse_json(&follow).expect("valid follow hook json");
+    let msg = parsed
+        .get("injectSteps")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|s| s.get("systemMessage"))
+        .and_then(|s| s.get("systemMessage"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("");
+    assert!(msg.len() < 260, "follow-up hook message too long ({} chars): {}", msg.len(), msg);
     let _ = fs::remove_dir_all(&dir);
 }
