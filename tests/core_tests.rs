@@ -902,3 +902,111 @@ fn test_account_last_cookie_refresh_ms_roundtrip() {
     assert_eq!(legacy.last_cookie_refresh_ms, 0);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_upload_blocks_sensitive_files_and_symlinks() {
+    use std::path::Path;
+    use zragy::gemini_client::{is_sensitive_upload_path, upload_file};
+
+    let blocked_paths = [
+        "/home/u/.config/zragy/accounts/abc.json",
+        "/home/u/.config/zragy/config.json",
+        "/home/u/.config/gh/hosts.yml",
+        "/home/u/.ssh/id_rsa",
+        "/home/u/.keys/prod.keystore",
+        "/home/u/.gemini/config/config.json",
+        "/tmp/.netrc",
+        "/tmp/cookies.txt",
+        "/tmp/.local-secrets",
+        "/tmp/service-account.json",
+        "/tmp/token.json",
+        "/tmp/.env",
+        "/tmp/.env.local",
+        "/tmp/server.pem",
+        "/tmp/app.jks",
+        "/tmp/secret.key",
+        "/tmp/vault.kdbx",
+    ];
+    for p in blocked_paths {
+        assert!(
+            is_sensitive_upload_path(Path::new(p)).is_some(),
+            "expected blocked: {}",
+            p
+        );
+    }
+
+    let allowed_paths = [
+        "/tmp/logo.png",
+        "/tmp/document.pdf",
+        "/tmp/.env.example",
+        "/tmp/.env.sample",
+        "/tmp/.env.template",
+        "/storage/emulated/0/ZR Agy/ZR Project/zragy/assets/logo.png",
+    ];
+    for p in allowed_paths {
+        assert!(
+            is_sensitive_upload_path(Path::new(p)).is_none(),
+            "expected allowed: {}",
+            p
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        let dir = temp_dir("upload-symlink-block");
+        let secret = dir.join(".netrc");
+        fs::write(&secret, "machine github.com password secret").unwrap();
+        let link = dir.join("innocent.png");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        assert!(is_sensitive_upload_path(&link).is_some());
+        let err = upload_file("SID=test", &link.to_string_lossy()).unwrap_err();
+        assert!(
+            err.to_string().contains("blocked for security"),
+            "unexpected err: {}",
+            err
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn test_allowed_google_media_url_strict_validation() {
+    use zragy::gemini_client::{download_generated_image, is_allowed_google_media_url};
+
+    let valid = [
+        "https://lh3.googleusercontent.com/gg-dl/abc123",
+        "https://contribution.usercontent.google.com/download?id=1",
+        "https://www.gstatic.com/images/test.png",
+        "https://googleusercontent.com/img/1",
+        "https://lh3.googleusercontent.com:443/abc",
+    ];
+    for u in valid {
+        assert!(is_allowed_google_media_url(u), "expected valid: {}", u);
+    }
+
+    let invalid = [
+        "",
+        "http://lh3.googleusercontent.com/gg-dl/abc",
+        "https://google.com.evil.com/x",
+        "https://evilgoogleusercontent.com/x",
+        "https://lh3.googleusercontent.com@evil.com/x",
+        "https://127.0.0.1/x",
+        "https://lh3.googleusercontent.com:8443/x",
+        "file:///etc/passwd",
+        "https://lh3.googleusercontent.com/a\nb",
+        "https://lh3.googleusercontent.com\\@evil.com/x",
+    ];
+    for u in invalid {
+        assert!(!is_allowed_google_media_url(u), "expected invalid: {}", u);
+    }
+
+    let dir = temp_dir("media-url-block");
+    let err = download_generated_image("__Secure-1PSID=abc", "https://evil.com/steal.png", &dir, 0)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("blocked for security"),
+        "unexpected err: {}",
+        err
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -643,8 +643,127 @@ pub fn is_valid_mp4(bytes: &[u8]) -> bool {
     bytes.len() >= 12 && &bytes[4..8] == b"ftyp"
 }
 
+fn check_sensitive_path_str(raw: &str) -> Option<&'static str> {
+    let norm = raw.replace('\\', "/").to_ascii_lowercase();
+    let padded = if norm.starts_with('/') {
+        norm.clone()
+    } else {
+        format!("/{}", norm)
+    };
+    const BLOCKED_DIRS: &[&str] = &[
+        "/.config/zragy/",
+        "/.config/gh/",
+        "/.keys/",
+        "/.ssh/",
+        "/.gnupg/",
+        "/.aws/",
+        "/.kube/",
+    ];
+    for d in BLOCKED_DIRS {
+        if padded.contains(d) {
+            return Some("credential directory");
+        }
+    }
+    if padded.ends_with("/.gemini/config/config.json") {
+        return Some("config secret file");
+    }
+    let base = padded.rsplit('/').next().unwrap_or("");
+    if base.is_empty() {
+        return None;
+    }
+    const BLOCKED_NAMES: &[&str] = &[
+        ".netrc",
+        "_netrc",
+        "hosts.yml",
+        "cookies.txt",
+        ".local-secrets",
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+        "credentials",
+        "credentials.json",
+        "service-account.json",
+        "token.json",
+    ];
+    if BLOCKED_NAMES.contains(&base) {
+        return Some("credential file");
+    }
+    if base == ".env"
+        || (base.starts_with(".env.")
+            && !matches!(base, ".env.example" | ".env.sample" | ".env.template"))
+    {
+        return Some("environment secret file");
+    }
+    const BLOCKED_EXTS: &[&str] = &[
+        ".keystore",
+        ".jks",
+        ".p12",
+        ".pfx",
+        ".pem",
+        ".key",
+        ".pass",
+        ".kdbx",
+    ];
+    for ext in BLOCKED_EXTS {
+        if base.ends_with(ext) {
+            return Some("private key or keystore");
+        }
+    }
+    None
+}
+
+pub fn is_sensitive_upload_path(path: &Path) -> Option<&'static str> {
+    if let Some(reason) = check_sensitive_path_str(&path.to_string_lossy()) {
+        return Some(reason);
+    }
+    if let Ok(canon) = fs::canonicalize(path) {
+        if let Some(reason) = check_sensitive_path_str(&canon.to_string_lossy()) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+pub fn is_allowed_google_media_url(url: &str) -> bool {
+    if url.is_empty() || !url.starts_with("https://") {
+        return false;
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '@' || c == '\\') {
+        return false;
+    }
+    let rest = &url["https://".len()..];
+    let authority = rest.split(&['/', '?', '#'][..]).next().unwrap_or("");
+    if authority.is_empty() || authority.starts_with('[') {
+        return false;
+    }
+    let host = match authority.split_once(':') {
+        Some((h, port)) => {
+            if port != "443" {
+                return false;
+            }
+            h
+        }
+        None => authority,
+    };
+    let host_lc = host.to_ascii_lowercase();
+    if host_lc.is_empty() || host_lc.ends_with('.') {
+        return false;
+    }
+    const ALLOWED_DOMAINS: &[&str] = &["googleusercontent.com", "google.com", "gstatic.com"];
+    ALLOWED_DOMAINS
+        .iter()
+        .any(|d| host_lc == *d || host_lc.ends_with(&format!(".{}", d)))
+}
+
 pub fn upload_file(cookie: &str, file_path: &str) -> Result<UploadedFile, ClientError> {
     let p = Path::new(file_path);
+    if let Some(reason) = is_sensitive_upload_path(p) {
+        return Err(ClientError::Network(format!(
+            "upload blocked for security: sensitive file ({})",
+            reason
+        )));
+    }
     let meta = fs::metadata(p)
         .map_err(|e| ClientError::Network(format!("cannot read file {:?}: {}", p, e)))?;
     if !meta.is_file() {
@@ -743,6 +862,11 @@ pub fn download_generated_image(
     out_dir: &Path,
     index: usize,
 ) -> Result<PathBuf, ClientError> {
+    if !is_allowed_google_media_url(image_url) {
+        return Err(ClientError::Network(
+            "image download blocked for security: disallowed URL host".to_string(),
+        ));
+    }
     let min_cookie = extract_minimal_media_cookie(cookie);
     if min_cookie.is_empty() {
         return Err(ClientError::AuthExpired(
@@ -766,6 +890,9 @@ pub fn download_generated_image(
         cfg.push_str("show-error\n");
         cfg.push_str("location\n");
         cfg.push_str("location-trusted\n");
+        cfg.push_str("proto = \"=https\"\n");
+        cfg.push_str("proto-redir = \"=https\"\n");
+        cfg.push_str("max-redirs = 5\n");
         cfg.push_str("max-time = 30\n");
         cfg.push_str(&format!("output = \"{}\"\n", curl_escape_cfg(&tmp_str)));
         cfg.push_str("write-out = \"%{http_code}\"\n");
@@ -1405,6 +1532,10 @@ fn download_veo_mp4(
     let ts = now_ms();
 
     for (idx, target_url) in candidates.iter().enumerate() {
+        if !is_allowed_google_media_url(target_url) {
+            last_err = "video download blocked for security: disallowed URL host".to_string();
+            continue;
+        }
         let tmp_path = out_dir.join(format!(".zragy-veo-tmp-{}-{}.bin", ts, idx));
         let tmp_str = tmp_path.to_string_lossy().to_string();
 
@@ -1414,6 +1545,9 @@ fn download_veo_mp4(
         cfg.push_str("show-error\n");
         cfg.push_str("location\n");
         cfg.push_str("location-trusted\n");
+        cfg.push_str("proto = \"=https\"\n");
+        cfg.push_str("proto-redir = \"=https\"\n");
+        cfg.push_str("max-redirs = 5\n");
         cfg.push_str("max-time = 90\n");
         cfg.push_str(&format!("output = \"{}\"\n", curl_escape_cfg(&tmp_str)));
         cfg.push_str("write-out = \"%{http_code}\"\n");
