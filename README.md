@@ -18,21 +18,18 @@
 
 ## Install
 
-### Antigravity Desktop (macOS, Linux, Windows)
+### Antigravity Desktop (macOS, Linux; Windows via Git Bash / WSL)
 
 ```bash
 agy plugin install https://github.com/zamallrock/zragy
 ```
 
-On first run, ZRagy automatically fetches the prebuilt native binary for your OS/CPU (or compiles locally via `cargo` if available, zero external crates).
+On first run, `scripts/zragy-run.sh` automatically fetches the prebuilt native binary for your OS/CPU (or compiles locally via `cargo` if available, zero external crates). Native Windows binaries (`zragy-windows-x86_64.zip`) are also published on GitHub Releases.
 
-Then sign in directly from chat with `/zragy-login` (opens an isolated Chrome/Chromium/Edge/Brave window, captures your session automatically, and syncs models) or run:
-
-```bash
-~/.config/zragy/bin/zragy login
-```
-
-Headless/SSH fallback: `/zragy-login /path/to/cookies.txt` or `~/.config/zragy/bin/zragy login --cookies /path/to/cookies.txt`.
+**Login & Multi-Account (Desktop):**
+- **Automatic Browser Login (Recommended):** Type `/zragy-login` in chat (or run `~/.config/zragy/bin/zragy login`). Opens an isolated Chrome/Chromium/Edge/Brave window to `https://gemini.google.com/app`, captures session cookies via loopback CDP, closes the browser automatically, saves credentials (`0600`), and syncs dynamic model slash commands.
+- **Multi-Account:** Run `/zragy-login` again to add another Google account (uses a clean isolated profile each time), then switch via chat (`zragy_account`) or `~/.config/zragy/bin/zragy account use <email>`.
+- **Headless / SSH Fallback:** `/zragy-login /path/to/cookies.txt` or `~/.config/zragy/bin/zragy login --cookies /path/to/cookies.txt`.
 
 ### Antigravity ZR (Android)
 
@@ -40,8 +37,11 @@ The Android ARM64 Marketplace package is maintained separately in **[antigravity
 
 1. Open **Antigravity ZR** on Android.
 2. Go to **Plugins > Marketplace > Built for Antigravity ZR**.
-3. Tap **Add** on **ZRagy** (precompiled ARM64 binaries, zero extra downloads).
-4. Open **Settings > Application ZR > Gemini Web (ZRagy)** and sign in via the built-in WebView.
+3. Tap **Add** on **ZRagy** (precompiled native ARM64 binaries, zero extra Termux downloads).
+4. Open **Settings > Application ZR > Gemini Web (ZRagy)** and tap **+ Tambah Akun Gemini Web** to sign in via the built-in WebView (automatic email detection, `0600` credential storage, and dynamic model slash sync).
+5. The active account shows a **green dot**. Tap any connected account row to switch instantly (with automatic HTTP `429` failover). Optional: enable **Aktif otomatis di chat baru** for Auto Mode.
+
+Advanced fallback: **Opsi lanjutan: Impor cookies.txt** in Settings, or `/zragy-login /path/to/cookies.txt` in chat.
 
 ---
 
@@ -192,7 +192,7 @@ Pass `--stage dist/zragy-plugin` to `pack_plugin.py` if you want an unpacked dir
 ## Troubleshooting
 
 - **Model slash commands do not match the active account:** Run `zragy sync` (if newly logged in) or `zragy sync-skills`, or tap the account row in Android Settings.
-- **Generated image returns HTTP 403 or fails to download:** Refresh your session by re-importing fresh `cookies.txt` (or signing in again through Android Settings WebView).
+- **Generated image returns HTTP 403 or fails to download:** Refresh your session with `/zragy-login` (Desktop) or sign in again through Android Settings WebView (with `cookies.txt` fallback).
 - **Veo video is still `pending` after timeout:** Run `zragy veo-fetch <conversation_id>` (or call `zragy_generate_video` with `conversation_id`) to finish polling and download the `.mp4`.
 - **Auto Mode triggered on an unwanted chat:** Use `/zragy-off` inside that chat (it locks `explicit_off = true` so Auto Mode will not re-enable it), or turn off Auto Mode in Settings.
 
