@@ -5,7 +5,7 @@
 <h1 align="center">ZRagy</h1>
 
 <p align="center">
-  Clean-room <strong>Pure Rust</strong> (<code>std</code>-only, zero external crates) plugin connecting your <strong>Gemini Web</strong> account quota (Free, Pro, or Ultra) to <strong>Antigravity Desktop (macOS, Linux, Windows)</strong> and <strong>Antigravity ZR (Android)</strong>.
+  Clean-room <strong>Pure Rust</strong> (<code>std</code>-only, zero external crates) plugin connecting your separate <strong>Gemini Web</strong> token/quota pool (Free, Pro, or Ultra) to <strong>Antigravity Desktop (macOS, Linux, Windows)</strong> and <strong>Antigravity ZR (Android)</strong>.
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
 
 ## Why ZRagy?
 
-- **Save local Antigravity quota:** Offload daily chat, web research, image generation, video generation, and document/image analysis to your Gemini Web account without paid API keys.
+- **Separate token and quota pools:** Gemini Web and Antigravity have completely separate token/quota pools. Offloading daily chat, web research, Vision/file analysis, Nano Banana 3 images, and Google Veo videos to Gemini Web preserves your local Antigravity tokens for file edits, builds, and tests without paid API keys.
 - **Two-way context handoff:** Discuss and plan in Gemini Web (bound 1-to-1 to your Antigravity conversation ID), then run `/zragy-off` when you need local file edits, builds, or tests so the local model continues with full context.
 - **Multi-account switching and failover:** Switch connected accounts cleanly (one tap with a green active dot on Android, or `zragy account use` on Desktop) with automatic HTTP `429` failover.
 - **Lightweight and modular:** Three small stripped Rust binaries linked only to `libc.so` and `libdl.so` on Linux/Android.
@@ -195,6 +195,12 @@ Pass `--stage dist/zragy-plugin` to `pack_plugin.py` if you want an unpacked dir
 - **Generated image returns HTTP 403 or fails to download:** Refresh your session with `/zragy-login` (Desktop) or sign in again through Android Settings WebView (with `cookies.txt` fallback).
 - **Veo video is still `pending` after timeout:** Run `zragy veo-fetch <conversation_id>` (or call `zragy_generate_video` with `conversation_id`) to finish polling and download the `.mp4`.
 - **Auto Mode triggered on an unwanted chat:** Use `/zragy-off` inside that chat (it locks `explicit_off = true` so Auto Mode will not re-enable it), or turn off Auto Mode in Settings.
+
+---
+
+## Tags
+
+`#ZRagy` `#Antigravity` `#AntigravityZR` `#GeminiWeb` `#NanoBanana` `#GoogleVeo` `#MCP` `#PureRust` `#Android` `#Desktop`
 
 ---
 

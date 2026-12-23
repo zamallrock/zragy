@@ -3,12 +3,24 @@
   "name": "zragy",
   "displayName": "ZRagy",
   "version": "1.2.0-zr",
-  "description": "Clean-room Pure Rust plugin bringing full Gemini Web features (chat, locked Nano Banana 3 images, locked Google Veo videos, multimodal Vision/file uploads, web search, chat history, dynamic model slash skills, and multi-account 429 failover) to Antigravity ZR Android and Desktop.",
+  "description": "Gemini Web and Antigravity use separate token and quota pools. Clean-room Pure Rust plugin that offloads chat, locked Nano Banana 3 images, locked Google Veo videos, multimodal Vision/file uploads, web search, and chat history to your separate Gemini Web quota so local Antigravity tokens stay reserved for coding and builds.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
     "Check my ZRagy relay status and synced Gemini Web models",
     "Generate a clean minimalist logo using Nano Banana 3",
     "Create a short cinematic video using Google Veo"
+  ],
+  "keywords": [
+    "zragy",
+    "antigravity",
+    "antigravity-zr",
+    "gemini-web",
+    "nano-banana",
+    "google-veo",
+    "mcp",
+    "pure-rust",
+    "android",
+    "desktop"
   ],
   "license": "Apache-2.0",
   "author": {
