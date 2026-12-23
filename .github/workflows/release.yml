@@ -27,7 +27,7 @@ jobs:
             target: aarch64-apple-darwin
             asset: zragy-darwin-aarch64.tar.gz
             archive: tar
-          - os: macos-13
+          - os: macos-latest
             target: x86_64-apple-darwin
             asset: zragy-darwin-x86_64.tar.gz
             archive: tar
