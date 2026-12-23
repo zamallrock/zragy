@@ -178,6 +178,13 @@ pub fn write_atomic_0600(path: &Path, content: &str) -> Result<(), String> {
         return Err(format!("write tmp {:?}: {}", tmp, e));
     }
     if let Err(e) = fs::rename(&tmp, path) {
+        #[cfg(windows)]
+        {
+            let _ = fs::remove_file(path);
+            if fs::rename(&tmp, path).is_ok() {
+                return Ok(());
+            }
+        }
         let _ = fs::remove_file(&tmp);
         return Err(format!("rename {:?} -> {:?}: {}", tmp, path, e));
     }

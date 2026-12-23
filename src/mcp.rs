@@ -974,7 +974,7 @@ pub fn handle_rpc_line(base: &Path, line: &str) -> Option<String> {
                 "serverInfo",
                 obj(vec![
                     ("name", JsonValue::String("zragy".to_string())),
-                    ("version", JsonValue::String("1.2.0-zr".to_string())),
+                    ("version", JsonValue::String(env!("CARGO_PKG_VERSION").to_string())),
                 ]),
             ),
         ]),

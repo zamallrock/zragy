@@ -17,7 +17,7 @@ use zragy::storage::{
 
 fn usage() {
     eprintln!(
-        "zragy 1.2.0-zr (Pure Rust)\n\
+        "zragy {} (Pure Rust)\n\
          Usage:\n\
            zragy version\n\
            zragy status\n\
@@ -35,7 +35,8 @@ fn usage() {
            zragy account list\n\
            zragy account use <id_or_email>\n\
            zragy account remove <id_or_email>\n\
-           zragy account import-cookies <path> [--email <email>]"
+           zragy account import-cookies <path> [--email <email>]",
+        env!("CARGO_PKG_VERSION")
     );
 }
 
@@ -49,7 +50,7 @@ fn main() {
 
     match args[0].as_str() {
         "version" | "--version" | "-V" => {
-            println!("zragy 1.2.0-zr");
+            println!("zragy {}", env!("CARGO_PKG_VERSION"));
         }
         "status" => {
             let cfg = load_config(&base);

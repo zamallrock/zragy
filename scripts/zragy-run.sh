@@ -25,19 +25,27 @@ if [ -f "$PLUGIN_DIR/plugin.json" ]; then
     fi
 fi
 
+OS=""
+EXE=""
+case "$(uname -s 2>/dev/null || true)" in
+    Linux*) OS="linux" ;;
+    Darwin*) OS="darwin" ;;
+    MINGW*|MSYS*|CYGWIN*) OS="windows"; EXE=".exe" ;;
+esac
+
 # Fast path 1: prebuilt bin/ inside the plugin directory (Android Marketplace / staged bundle)
-if [ "$BIN" != "--bootstrap" ] && [ -x "$PLUGIN_DIR/bin/$BIN" ]; then
-    exec "$PLUGIN_DIR/bin/$BIN" "$@"
+if [ "$BIN" != "--bootstrap" ] && [ -x "$PLUGIN_DIR/bin/$BIN$EXE" ]; then
+    exec "$PLUGIN_DIR/bin/$BIN$EXE" "$@"
 fi
 
 # Fast path 2: cached Desktop binaries matching current plugin version
-if [ "$BIN" != "--bootstrap" ] && [ -x "$CACHE_BIN/$BIN" ]; then
+if [ "$BIN" != "--bootstrap" ] && [ -x "$CACHE_BIN/$BIN$EXE" ]; then
     CACHED_VER=""
     if [ -f "$CACHE_BIN/.version" ]; then
         CACHED_VER=$(cat "$CACHE_BIN/.version" 2>/dev/null || true)
     fi
     if [ "$CACHED_VER" = "$VER" ]; then
-        exec "$CACHE_BIN/$BIN" "$@"
+        exec "$CACHE_BIN/$BIN$EXE" "$@"
     fi
 fi
 
@@ -72,7 +80,7 @@ bootstrap_binaries() {
     trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
 
     # Re-check cache after acquiring lock
-    if [ -x "$CACHE_BIN/zragy" ] && [ -x "$CACHE_BIN/zragy-hook" ] && [ -x "$CACHE_BIN/zragy-mcp" ]; then
+    if [ -x "$CACHE_BIN/zragy$EXE" ] && [ -x "$CACHE_BIN/zragy-hook$EXE" ] && [ -x "$CACHE_BIN/zragy-mcp$EXE" ]; then
         CACHED_VER=""
         if [ -f "$CACHE_BIN/.version" ]; then
             CACHED_VER=$(cat "$CACHE_BIN/.version" 2>/dev/null || true)
@@ -84,12 +92,6 @@ bootstrap_binaries() {
         fi
     fi
 
-    OS=""
-    case "$(uname -s 2>/dev/null || true)" in
-        Linux*) OS="linux" ;;
-        Darwin*) OS="darwin" ;;
-    esac
-
     ARCH=""
     case "$(uname -m 2>/dev/null || true)" in
         x86_64|amd64) ARCH="x86_64" ;;
@@ -98,26 +100,51 @@ bootstrap_binaries() {
 
     INSTALLED=0
 
-    # Source 1: prebuilt GitHub Release tarball (no Rust toolchain needed)
-    if [ -n "$OS" ] && [ -n "$ARCH" ] && command -v curl >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
-        URL="https://github.com/zamallrock/zragy/releases/download/v${VER}/zragy-${OS}-${ARCH}.tar.gz"
+    # Source 1: prebuilt GitHub Release archive (no Rust toolchain needed)
+    if [ -n "$OS" ] && [ -n "$ARCH" ] && command -v curl >/dev/null 2>&1; then
         TMP_BASE="${TMPDIR:-${PREFIX:+$PREFIX/tmp}}"
         TMP_BASE="${TMP_BASE:-/tmp}"
         TMP_WORK="$TMP_BASE/zragy-dl-$$"
-        TMP_TGZ="$TMP_WORK/zragy.tar.gz"
         rm -rf "$TMP_WORK"
         mkdir -p "$TMP_WORK"
-        if curl -fsSL --connect-timeout 5 --max-time 30 "$URL" -o "$TMP_TGZ" >&2; then
-            if tar -xzf "$TMP_TGZ" -C "$TMP_WORK" >&2; then
-                if [ -f "$TMP_WORK/zragy" ] && [ -f "$TMP_WORK/zragy-hook" ] && [ -f "$TMP_WORK/zragy-mcp" ]; then
+        if [ "$OS" = "windows" ]; then
+            URL="https://github.com/zamallrock/zragy/releases/download/v${VER}/zragy-${OS}-${ARCH}.zip"
+            TMP_ZIP="$TMP_WORK/zragy.zip"
+            if curl -fsSL --connect-timeout 5 --max-time 30 "$URL" -o "$TMP_ZIP" >&2; then
+                EXTRACTED=0
+                if command -v unzip >/dev/null 2>&1 && unzip -oq "$TMP_ZIP" -d "$TMP_WORK" >&2; then
+                    EXTRACTED=1
+                elif command -v tar >/dev/null 2>&1 && tar -xf "$TMP_ZIP" -C "$TMP_WORK" >&2; then
+                    EXTRACTED=1
+                elif command -v powershell >/dev/null 2>&1 && powershell -NoProfile -Command "Expand-Archive -Force -Path '$TMP_ZIP' -DestinationPath '$TMP_WORK'" >&2; then
+                    EXTRACTED=1
+                fi
+                if [ "$EXTRACTED" -eq 1 ] && [ -f "$TMP_WORK/zragy$EXE" ] && [ -f "$TMP_WORK/zragy-hook$EXE" ] && [ -f "$TMP_WORK/zragy-mcp$EXE" ]; then
                     for b in zragy zragy-hook zragy-mcp; do
-                        mv -f "$TMP_WORK/$b" "$CACHE_BIN/$b.tmp"
-                        chmod 755 "$CACHE_BIN/$b.tmp"
-                        mv -f "$CACHE_BIN/$b.tmp" "$CACHE_BIN/$b"
+                        mv -f "$TMP_WORK/$b$EXE" "$CACHE_BIN/$b$EXE.tmp"
+                        chmod 755 "$CACHE_BIN/$b$EXE.tmp" 2>/dev/null || true
+                        mv -f "$CACHE_BIN/$b$EXE.tmp" "$CACHE_BIN/$b$EXE"
                     done
                     printf '%s\n' "$VER" > "$CACHE_BIN/.version.tmp"
                     mv -f "$CACHE_BIN/.version.tmp" "$CACHE_BIN/.version"
                     INSTALLED=1
+                fi
+            fi
+        elif command -v tar >/dev/null 2>&1; then
+            URL="https://github.com/zamallrock/zragy/releases/download/v${VER}/zragy-${OS}-${ARCH}.tar.gz"
+            TMP_TGZ="$TMP_WORK/zragy.tar.gz"
+            if curl -fsSL --connect-timeout 5 --max-time 30 "$URL" -o "$TMP_TGZ" >&2; then
+                if tar -xzf "$TMP_TGZ" -C "$TMP_WORK" >&2; then
+                    if [ -f "$TMP_WORK/zragy" ] && [ -f "$TMP_WORK/zragy-hook" ] && [ -f "$TMP_WORK/zragy-mcp" ]; then
+                        for b in zragy zragy-hook zragy-mcp; do
+                            mv -f "$TMP_WORK/$b" "$CACHE_BIN/$b.tmp"
+                            chmod 755 "$CACHE_BIN/$b.tmp"
+                            mv -f "$CACHE_BIN/$b.tmp" "$CACHE_BIN/$b"
+                        done
+                        printf '%s\n' "$VER" > "$CACHE_BIN/.version.tmp"
+                        mv -f "$CACHE_BIN/.version.tmp" "$CACHE_BIN/.version"
+                        INSTALLED=1
+                    fi
                 fi
             fi
         fi
@@ -129,19 +156,19 @@ bootstrap_binaries() {
         CARGO_BIN=""
         if command -v cargo >/dev/null 2>&1; then
             CARGO_BIN=$(command -v cargo)
-        elif [ -x "$H/.cargo/bin/cargo" ]; then
-            CARGO_BIN="$H/.cargo/bin/cargo"
+        elif [ -x "$H/.cargo/bin/cargo$EXE" ]; then
+            CARGO_BIN="$H/.cargo/bin/cargo$EXE"
         fi
         if [ -n "$CARGO_BIN" ]; then
             BUILD_DIR="${CARGO_TARGET_DIR:-${PREFIX:+$PREFIX/tmp/zragy-build}}"
             BUILD_DIR="${BUILD_DIR:-${TMPDIR:-/tmp}/zragy-build}"
             echo "zragy: building native binaries via cargo (--release)..." >&2
             if "$CARGO_BIN" build --release --manifest-path "$PLUGIN_DIR/Cargo.toml" --target-dir "$BUILD_DIR" >&2; then
-                if [ -f "$BUILD_DIR/release/zragy" ] && [ -f "$BUILD_DIR/release/zragy-hook" ] && [ -f "$BUILD_DIR/release/zragy-mcp" ]; then
+                if [ -f "$BUILD_DIR/release/zragy$EXE" ] && [ -f "$BUILD_DIR/release/zragy-hook$EXE" ] && [ -f "$BUILD_DIR/release/zragy-mcp$EXE" ]; then
                     for b in zragy zragy-hook zragy-mcp; do
-                        cp -f "$BUILD_DIR/release/$b" "$CACHE_BIN/$b.tmp"
-                        chmod 755 "$CACHE_BIN/$b.tmp"
-                        mv -f "$CACHE_BIN/$b.tmp" "$CACHE_BIN/$b"
+                        cp -f "$BUILD_DIR/release/$b$EXE" "$CACHE_BIN/$b$EXE.tmp"
+                        chmod 755 "$CACHE_BIN/$b$EXE.tmp" 2>/dev/null || true
+                        mv -f "$CACHE_BIN/$b$EXE.tmp" "$CACHE_BIN/$b$EXE"
                     done
                     printf '%s\n' "$VER" > "$CACHE_BIN/.version.tmp"
                     mv -f "$CACHE_BIN/.version.tmp" "$CACHE_BIN/.version"
@@ -166,8 +193,8 @@ if [ "$BIN" = "--bootstrap" ]; then
     exit 0
 fi
 
-if [ -x "$CACHE_BIN/$BIN" ]; then
-    exec "$CACHE_BIN/$BIN" "$@"
+if [ -x "$CACHE_BIN/$BIN$EXE" ]; then
+    exec "$CACHE_BIN/$BIN$EXE" "$@"
 fi
 
 echo "zragy: binary '$BIN' not found. Install Rust (cargo) or download a release binary into $CACHE_BIN" >&2

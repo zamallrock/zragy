@@ -1062,3 +1062,16 @@ fn test_hook_instructions_always_specify_zragy_zragy_server_name() {
     assert!(msg.len() < 260, "follow-up hook message too long ({} chars): {}", msg.len(), msg);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_package_version_matches_plugin_json() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let plugin_txt = fs::read_to_string(manifest_dir.join("plugin.json")).expect("read plugin.json");
+    let plugin_json = parse_json(&plugin_txt).expect("parse plugin.json");
+    let plugin_ver = plugin_json
+        .get("version")
+        .and_then(|v| v.as_str())
+        .expect("plugin.json version");
+    assert_eq!(env!("CARGO_PKG_VERSION"), plugin_ver);
+    assert_eq!(plugin_ver, "1.2.0-zr");
+}
