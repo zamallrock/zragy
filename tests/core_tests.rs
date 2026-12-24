@@ -62,6 +62,9 @@ fn test_multi_account_429_failover() {
         chars_recv_today: 0,
         day_key: current_day_key(),
         last_cookie_refresh_ms: 0,
+        agent_supported: false,
+        graphql_xsrf: String::new(),
+        locale: String::new(),
     };
     let a2 = Account {
         id: account_id_from_email("two@gmail.com"),
@@ -75,6 +78,9 @@ fn test_multi_account_429_failover() {
         chars_recv_today: 0,
         day_key: current_day_key(),
         last_cookie_refresh_ms: 0,
+        agent_supported: false,
+        graphql_xsrf: String::new(),
+        locale: String::new(),
     };
     save_account(&dir, &a1).expect("save a1");
     save_account(&dir, &a2).expect("save a2");
@@ -253,6 +259,9 @@ fn test_mcp_account_use_and_remove() {
         chars_recv_today: 0,
         day_key: current_day_key(),
         last_cookie_refresh_ms: 0,
+        agent_supported: false,
+        graphql_xsrf: String::new(),
+        locale: String::new(),
     };
     save_account(&dir, &a1).expect("save a1");
     let r_use = handle_rpc_line(
@@ -559,6 +568,7 @@ fn test_dynamic_model_skills_follow_active_account_including_ultra() {
         slug: slug.to_string(),
         display_name: name.to_string(),
         tier,
+        mode_category: 0,
     };
 
     let acc_free = Account {
@@ -577,6 +587,9 @@ fn test_dynamic_model_skills_follow_active_account_including_ultra() {
         chars_recv_today: 0,
         day_key: current_day_key(),
         last_cookie_refresh_ms: 0,
+        agent_supported: false,
+        graphql_xsrf: String::new(),
+        locale: String::new(),
     };
     let acc_ultra = Account {
         id: account_id_from_email("ultra@gmail.com"),
@@ -597,6 +610,9 @@ fn test_dynamic_model_skills_follow_active_account_including_ultra() {
         chars_recv_today: 0,
         day_key: current_day_key(),
         last_cookie_refresh_ms: 0,
+        agent_supported: true,
+        graphql_xsrf: String::new(),
+        locale: String::new(),
     };
     save_account(&dir, &acc_free).expect("save free");
     save_account(&dir, &acc_ultra).expect("save ultra");
@@ -887,6 +903,9 @@ fn test_account_last_cookie_refresh_ms_roundtrip() {
         chars_recv_today: 0,
         day_key: current_day_key(),
         last_cookie_refresh_ms: ts,
+        agent_supported: false,
+        graphql_xsrf: String::new(),
+        locale: String::new(),
     };
     save_account(&dir, &acc).expect("save acc");
     let loaded = load_accounts(&dir);
@@ -1074,4 +1093,124 @@ fn test_package_version_matches_plugin_json() {
         .expect("plugin.json version");
     assert_eq!(env!("CARGO_PKG_VERSION"), plugin_ver);
     assert_eq!(plugin_ver, "1.2.0-zr");
+}
+
+#[test]
+fn test_agent_protobuf_and_graphql_helpers() {
+    use zragy::gemini_client::{
+        build_ext_525001261, decode_graphql_stream_objects, mode_category_enum,
+        parse_graphql_agent_reply, parse_thinking_level, ClientError,
+    };
+
+    assert_eq!(parse_thinking_level("low"), ("THINKING_LEVEL_STANDARD", 1));
+    assert_eq!(parse_thinking_level("medium"), ("THINKING_LEVEL_MEDIUM", 4));
+    assert_eq!(parse_thinking_level("high"), ("THINKING_LEVEL_EXTENDED", 2));
+    assert_eq!(parse_thinking_level("max"), ("THINKING_LEVEL_DEEP_THINK", 3));
+    assert_eq!(parse_thinking_level("auto"), ("THINKING_LEVEL_UNSPECIFIED", 0));
+
+    assert_eq!(mode_category_enum(1), "MODE_CATEGORY_FAST");
+    assert_eq!(mode_category_enum(3), "MODE_CATEGORY_PRO");
+    assert_eq!(mode_category_enum(8), "MODE_CATEGORY_ULTRA");
+    assert_eq!(mode_category_enum(99), "");
+
+    let hdr = build_ext_525001261(
+        "boq_gemini-web-uiserver_20261224.00_p0",
+        "id",
+        "Asia/Jakarta",
+        3,
+        2,
+        "e6fa609c3fa255c0",
+    );
+    assert!(!hdr.is_empty());
+    assert!(hdr.len() % 4 == 0);
+    assert!(hdr
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')));
+
+    // Normal markdownResponse stream with XSSI prefix
+    let stream_ok = ")]}'\n[{\"data\":{\"generate\":{\"phase\":\"ROUTED\",\"conversationId\":\"c_abc123\",\"requestId\":\"r_111\"}}},{\"data\":{\"generate\":{\"phase\":\"DONE\",\"turn\":{\"currentTurnIdentifiers\":{\"conversationId\":\"c_abc123\",\"requestId\":\"r_111\",\"responseId\":\"rc_222\"},\"response\":{\"selectedResponseId\":\"rc_222\",\"modelResponses\":[{\"responseId\":\"rc_222\",\"markdownResponse\":\"Halo dari agent [cite: 1]\"}]}}}}}]";
+    assert_eq!(decode_graphql_stream_objects(stream_ok).len(), 2);
+    let reply = parse_graphql_agent_reply(stream_ok, "", "", "").expect("parse agent ok");
+    assert_eq!(reply.conversation_id, "c_abc123");
+    assert_eq!(reply.request_id, "r_111");
+    assert_eq!(reply.response_id, "rc_222");
+    assert_eq!(reply.text, "Halo dari agent");
+
+    // AST fallback when markdownResponse is absent
+    let stream_ast = r#"[{"data":{"generate":{"conversationId":"c_ast","turn":{"response":{"selectedParsedResponse":{"constrainedChildren":[{"text":"Bagian 1 "},{"children":[{"text":"Bagian 2"}]}]}}}}}}]"#;
+    let ast_reply = parse_graphql_agent_reply(stream_ast, "", "", "").expect("parse ast");
+    assert_eq!(ast_reply.conversation_id, "c_ast");
+    assert_eq!(ast_reply.text, "Bagian 1 Bagian 2");
+
+    // Error mapping: 429 & 1061
+    let err_429 = r#"[{"errors":[{"code":429,"message":"quota hit"}]}]"#;
+    assert!(matches!(
+        parse_graphql_agent_reply(err_429, "", "", ""),
+        Err(ClientError::RateLimited429(_))
+    ));
+    let err_auth_fixed = r#"[{"errors":[{"message":"unauth","extensions":{"status":{"details":[{"metadata":{"bard_error_code":"1061"}}]}}}]}]"#;
+    assert!(matches!(
+        parse_graphql_agent_reply(err_auth_fixed, "", "", ""),
+        Err(ClientError::AuthExpired(_))
+    ));
+}
+
+#[test]
+fn test_storage_backward_compat_agent_fields() {
+    let dir = temp_dir("agent-compat");
+    let legacy_acc_path = dir.join("accounts").join("oldacc123456.json");
+    fs::create_dir_all(legacy_acc_path.parent().unwrap()).unwrap();
+    fs::write(
+        &legacy_acc_path,
+        r#"{"id":"oldacc123456","email":"legacy@gmail.com","cookie":"SID=1","available_models":[{"mode_id":"e6fa609c3fa255c0","slug":"neon","display_name":"Neon","tier":65}]}"#,
+    )
+    .unwrap();
+    let accounts = load_accounts(&dir);
+    assert_eq!(accounts.len(), 1);
+    assert!(!accounts[0].agent_supported);
+    assert_eq!(accounts[0].graphql_xsrf, "");
+    assert_eq!(accounts[0].locale, "");
+    assert_eq!(accounts[0].available_models[0].mode_category, 0);
+
+    let legacy_relay_path = dir.join("relays").join("sess1.json");
+    fs::create_dir_all(legacy_relay_path.parent().unwrap()).unwrap();
+    fs::write(
+        &legacy_relay_path,
+        r#"{"session_key":"sess1","relay_enabled":true,"model":"neon"}"#,
+    )
+    .unwrap();
+    let relay = load_relay(&dir, "sess1", "auto-best");
+    assert_eq!(relay.effort, "auto");
+    assert_eq!(relay.last_transport, "");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_hook_strict_delegation_text() {
+    let dir = temp_dir("hook-strict");
+    let out = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"strict1","invocationNum":0,"lastUserInput":"/zragy-neon halo"}"#,
+    );
+    assert!(out.contains("MANDATORY: do NOT answer directly"));
+    assert!(out.contains("zragy_zragy"));
+    assert!(!out.contains('\u{2014}'));
+    let parsed = parse_json(&out).expect("parse hook");
+    let msg = parsed
+        .get("injectSteps")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|s| s.get("systemMessage"))
+        .and_then(|s| s.get("systemMessage"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("");
+    assert!(msg.len() < 260, "too long: {} ({})", msg.len(), msg);
+
+    let status_out = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"strict1","invocationNum":0,"lastUserInput":"/zragy-status"}"#,
+    );
+    assert!(status_out.contains("Agent (/agent):"));
+    assert!(status_out.contains("Last transport:"));
+    let _ = fs::remove_dir_all(&dir);
 }

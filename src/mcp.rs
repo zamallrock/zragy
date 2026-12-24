@@ -3,7 +3,7 @@
 use crate::desktop_login::{desktop_browser_login, import_cookies_and_sync};
 use crate::gemini_client::{
     ensure_fresh_account_cookie, list_remote_chats, parse_feature_mode, pick_model,
-    poll_and_download_video, read_remote_chat, send_chat, start_video_generation, sync_models,
+    poll_and_download_video, read_remote_chat, send_chat_auto, start_video_generation, sync_models,
     ClientError, FEATURE_MODE_NANO_BANANA,
 };
 use crate::json::{obj, parse_json, JsonValue};
@@ -50,6 +50,30 @@ fn list_tools_result() -> JsonValue {
                     ("session_key", obj(vec![("type", JsonValue::String("string".to_string()))])),
                     ("message", obj(vec![("type", JsonValue::String("string".to_string()))])),
                     ("model", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    (
+                        "effort",
+                        obj(vec![
+                            ("type", JsonValue::String("string".to_string())),
+                            (
+                                "description",
+                                JsonValue::String(
+                                    "Optional thinking effort for Gemini /agent: auto, low, medium, high, or max.".to_string(),
+                                ),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "transport",
+                        obj(vec![
+                            ("type", JsonValue::String("string".to_string())),
+                            (
+                                "description",
+                                JsonValue::String(
+                                    "Optional transport override: auto (default, /agent with /app fallback), agent, or app.".to_string(),
+                                ),
+                            ),
+                        ]),
+                    ),
                     (
                         "feature_mode",
                         obj(vec![
@@ -115,6 +139,8 @@ fn list_tools_result() -> JsonValue {
                 obj(vec![
                     ("message", obj(vec![("type", JsonValue::String("string".to_string()))])),
                     ("model", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    ("effort", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    ("transport", obj(vec![("type", JsonValue::String("string".to_string()))])),
                     (
                         "files",
                         obj(vec![
@@ -275,12 +301,18 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
             let summary = obj(vec![
                 ("relay_enabled", JsonValue::Bool(relay.relay_enabled)),
                 ("model", JsonValue::String(relay.model)),
+                ("effort", JsonValue::String(relay.effort)),
+                ("transport", JsonValue::String(relay.last_transport)),
                 ("gemini_conversation_id", JsonValue::String(relay.gemini_conversation_id)),
                 ("dirty_since_off", JsonValue::Bool(relay.dirty_since_off)),
                 ("accounts_total", JsonValue::Number(accounts.len() as f64)),
                 (
                     "active_email",
                     JsonValue::String(active.map(|a| a.email.clone()).unwrap_or_default()),
+                ),
+                (
+                    "agent_supported",
+                    JsonValue::Bool(active.map(|a| a.agent_supported).unwrap_or(false)),
                 ),
                 (
                     "requests_today",
@@ -315,6 +347,7 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                                 ("status", JsonValue::String(status.to_string())),
                                 ("requests_today", JsonValue::Number(a.requests_today as f64)),
                                 ("models_count", JsonValue::Number(a.available_models.len() as f64)),
+                                ("agent_supported", JsonValue::Bool(a.agent_supported)),
                             ])
                         })
                         .collect();
@@ -417,6 +450,10 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                             if acc.email.is_empty() && !meta.email.is_empty() {
                                 acc.email = meta.email;
                             }
+                            acc.agent_supported = meta.agent_supported;
+                            if !meta.locale.is_empty() {
+                                acc.locale = meta.locale;
+                            }
                             if !models.is_empty() {
                                 acc.available_models = models;
                             }
@@ -425,6 +462,7 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                                 ("id", JsonValue::String(acc.id.clone())),
                                 ("email", JsonValue::String(acc.email.clone())),
                                 ("ok", JsonValue::Bool(true)),
+                                ("agent_supported", JsonValue::Bool(acc.agent_supported)),
                                 ("models_count", JsonValue::Number(acc.available_models.len() as f64)),
                             ]));
                             synced += 1;
@@ -459,6 +497,7 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                                 ("slug", JsonValue::String(m.slug.clone())),
                                 ("display_name", JsonValue::String(m.display_name.clone())),
                                 ("tier", JsonValue::Number(m.tier as f64)),
+                                ("mode_category", JsonValue::Number(m.mode_category as f64)),
                             ])
                         })
                         .collect()
@@ -519,6 +558,18 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or(if is_banana_tool { "banana" } else { &relay.model })
+                .to_string();
+            let requested_effort = args
+                .get("effort")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&relay.effort)
+                .to_string();
+            let requested_transport = args
+                .get("transport")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("auto")
                 .to_string();
             let explicit_feature_mode = args
                 .get("feature_mode")
@@ -587,59 +638,75 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                     break;
                 };
 
-                let model_id = pick_model(&accounts[idx].available_models, &requested_model)
+                let picked_model = pick_model(&accounts[idx].available_models, &requested_model);
+                let model_id = picked_model
                     .map(|m| m.mode_id.clone())
                     .unwrap_or_default();
+                let mode_cat = picked_model.map(|m| m.mode_category).unwrap_or(0);
                 let switched_account = !relay.account_email.is_empty()
                     && !relay.account_email.eq_ignore_ascii_case(&accounts[idx].email);
                 let use_conv = if switched_account { "" } else { &relay.gemini_conversation_id };
                 let use_req = if switched_account { "" } else { &relay.parent_request_id };
                 let use_resp = if switched_account { "" } else { &relay.parent_response_id };
                 let _ = ensure_fresh_account_cookie(base, &mut accounts[idx], false);
-                let mut res = send_chat(
-                    &accounts[idx].cookie,
+                let mut res = send_chat_auto(
+                    base,
+                    &mut accounts[idx],
                     message,
                     &model_id,
+                    mode_cat,
+                    &requested_effort,
                     use_conv,
                     use_req,
                     use_resp,
                     context_prefix,
                     &files,
                     feature_mode,
+                    &requested_transport,
                 );
                 if matches!(res, Err(ClientError::AuthExpired(_)))
                     && ensure_fresh_account_cookie(base, &mut accounts[idx], true)
                 {
-                    res = send_chat(
-                        &accounts[idx].cookie,
+                    res = send_chat_auto(
+                        base,
+                        &mut accounts[idx],
                         message,
                         &model_id,
+                        mode_cat,
+                        &requested_effort,
                         use_conv,
                         use_req,
                         use_resp,
                         context_prefix,
                         &files,
                         feature_mode,
+                        &requested_transport,
                     );
                 }
                 if matches!(res, Err(ClientError::Parse(_))) && !use_conv.is_empty() {
-                    res = send_chat(
-                        &accounts[idx].cookie,
+                    res = send_chat_auto(
+                        base,
+                        &mut accounts[idx],
                         message,
                         &model_id,
+                        mode_cat,
+                        &requested_effort,
                         "",
                         "",
                         "",
                         context_prefix,
                         &files,
                         feature_mode,
+                        &requested_transport,
                     );
                 }
                 match res {
-                    Ok(reply) => {
+                    Ok((reply, transport_used)) => {
                         let _ = record_usage(base, &mut accounts[idx], message.len(), reply.text.len());
                         relay.account_email = accounts[idx].email.clone();
                         relay.model = requested_model;
+                        relay.effort = requested_effort;
+                        relay.last_transport = transport_used.to_string();
                         relay.gemini_conversation_id = reply.conversation_id;
                         relay.parent_request_id = reply.request_id;
                         relay.parent_response_id = reply.response_id;

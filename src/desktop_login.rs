@@ -24,6 +24,7 @@ pub struct LoginOutcome {
     pub models_count: usize,
     pub skills_synced: usize,
     pub method: String,
+    pub agent_supported: bool,
 }
 
 impl LoginOutcome {
@@ -41,6 +42,7 @@ impl LoginOutcome {
                 JsonValue::Number(self.skills_synced as f64),
             ),
             ("method", JsonValue::String(self.method.clone())),
+            ("agent_supported", JsonValue::Bool(self.agent_supported)),
             ("active", JsonValue::Bool(true)),
         ])
     }
@@ -687,6 +689,7 @@ fn finalize_login(
         account_id_from_email(&cookie[..cookie.len().min(32)])
     };
     let models_count = models.len();
+    let agent_supported = meta.agent_supported;
     let acc = Account {
         id: id.clone(),
         email: email.clone(),
@@ -699,6 +702,9 @@ fn finalize_login(
         chars_recv_today: 0,
         day_key: current_day_key(),
         last_cookie_refresh_ms: now_ms(),
+        agent_supported,
+        graphql_xsrf: String::new(),
+        locale: meta.locale,
     };
     save_account(base, &acc)?;
     let mut cfg = load_config(base);
@@ -711,6 +717,7 @@ fn finalize_login(
         models_count,
         skills_synced,
         method: method.to_string(),
+        agent_supported,
     })
 }
 

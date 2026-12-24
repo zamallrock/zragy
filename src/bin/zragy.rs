@@ -6,7 +6,7 @@ use std::process;
 use zragy::desktop_login::{desktop_browser_login, import_cookies_and_sync};
 use zragy::gemini_client::{
     ensure_fresh_account_cookie, list_remote_chats, pick_model, poll_and_download_video,
-    read_remote_chat, send_chat, start_video_generation, sync_models, ClientError,
+    read_remote_chat, send_chat_auto, start_video_generation, sync_models, ClientError,
     FEATURE_MODE_NANO_BANANA,
 };
 use zragy::storage::{
@@ -25,7 +25,7 @@ fn usage() {
            zragy sync\n\
            zragy refresh-cookies\n\
            zragy sync-skills\n\
-           zragy chat [--file <path>]... <prompt>\n\
+           zragy chat [--file <path>]... [--effort <level>] [--app] <prompt>\n\
            zragy banana [--file <path>]... <prompt>\n\
            zragy veo [--file <path>]... [--wait <secs>] <prompt>\n\
            zragy veo-fetch <c_xxx> [--wait <secs>]\n\
@@ -63,9 +63,10 @@ fn main() {
             println!("accounts: {}", accounts.len());
             if let Some(a) = active {
                 println!(
-                    "active: {} (models={}, requests_today={})",
+                    "active: {} (models={}, agent_supported={}, requests_today={})",
                     if a.email.is_empty() { &a.id } else { &a.email },
                     a.available_models.len(),
+                    a.agent_supported,
                     a.requests_today
                 );
             } else {
@@ -146,6 +147,10 @@ fn main() {
                         if acc.email.is_empty() && !meta.email.is_empty() {
                             acc.email = meta.email;
                         }
+                        acc.agent_supported = meta.agent_supported;
+                        if !meta.locale.is_empty() {
+                            acc.locale = meta.locale;
+                        }
                         if !models.is_empty() {
                             acc.available_models = models;
                         }
@@ -154,9 +159,10 @@ fn main() {
                             continue;
                         }
                         println!(
-                            "synced {} (models={})",
+                            "synced {} (models={}, agent_supported={})",
                             if acc.email.is_empty() { &acc.id } else { &acc.email },
-                            acc.available_models.len()
+                            acc.available_models.len(),
+                            acc.agent_supported
                         );
                         ok += 1;
                     }
@@ -246,11 +252,12 @@ fn main() {
                         };
                         let label = if a.email.is_empty() { &a.id } else { &a.email };
                         println!(
-                            "{} | id={} | status={} | models={} | req_today={}",
+                            "{} | id={} | status={} | models={} | agent={} | req_today={}",
                             label,
                             a.id,
                             status,
                             a.available_models.len(),
+                            a.agent_supported,
                             a.requests_today
                         );
                     }
@@ -356,6 +363,9 @@ fn main() {
                         chars_recv_today: 0,
                         day_key: current_day_key(),
                         last_cookie_refresh_ms: 0,
+                        agent_supported: false,
+                        graphql_xsrf: String::new(),
+                        locale: String::new(),
                     };
                     if let Err(e) = save_account(&base, &acc) {
                         eprintln!("Failed to save account: {}", e);
@@ -386,11 +396,22 @@ fn main() {
             }
             let mut files = Vec::new();
             let mut prompt_parts = Vec::new();
+            let mut effort = String::from("auto");
+            let mut transport = String::from("auto");
             let mut i = 1;
             while i < args.len() {
                 if args[i] == "--file" && i + 1 < args.len() {
                     files.push(args[i + 1].clone());
                     i += 2;
+                } else if args[i] == "--effort" && i + 1 < args.len() {
+                    effort = args[i + 1].clone();
+                    i += 2;
+                } else if args[i] == "--app" {
+                    transport = String::from("app");
+                    i += 1;
+                } else if args[i] == "--agent" {
+                    transport = String::from("agent");
+                    i += 1;
                 } else {
                     prompt_parts.push(args[i].clone());
                     i += 1;
@@ -421,20 +442,34 @@ fn main() {
                     process::exit(1);
                 }
             };
-            let model_id = if is_banana {
-                String::new()
+            let picked = if is_banana {
+                None
             } else {
                 pick_model(&accounts[idx].available_models, &cfg.default_model)
-                    .map(|m| m.mode_id.clone())
-                    .unwrap_or_default()
             };
+            let model_id = picked.map(|m| m.mode_id.clone()).unwrap_or_default();
+            let mode_cat = picked.map(|m| m.mode_category).unwrap_or(0);
             let fm = if is_banana {
                 Some(FEATURE_MODE_NANO_BANANA)
             } else {
                 None
             };
-            match send_chat(&accounts[idx].cookie, &prompt, &model_id, "", "", "", "", &files, fm) {
-                Ok(reply) => {
+            match send_chat_auto(
+                &base,
+                &mut accounts[idx],
+                &prompt,
+                &model_id,
+                mode_cat,
+                &effort,
+                "",
+                "",
+                "",
+                "",
+                &files,
+                fm,
+                &transport,
+            ) {
+                Ok((reply, _used)) => {
                     let _ = record_usage(&base, &mut accounts[idx], prompt.len(), reply.text.len());
                     println!("{}", reply.text);
                     for img in &reply.images {

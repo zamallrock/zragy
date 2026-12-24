@@ -188,11 +188,23 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             } else {
                 state.gemini_conversation_id.as_str()
             };
+            let agent_label = if active_acc.map(|a| a.agent_supported).unwrap_or(false) {
+                "supported"
+            } else {
+                "fallback (/app)"
+            };
+            let transport_label = if state.last_transport.is_empty() {
+                "auto"
+            } else {
+                state.last_transport.as_str()
+            };
             let md = format!(
-                "**ZRagy Status**\n- Relay: `{}`\n- Model: `{}`\n- Active account: `{}`\n- Local requests today: `{}`\n- Gemini Web binding: `{}`\n- Unsynced local delta: `{}`",
+                "**ZRagy Status**\n- Relay: `{}`\n- Model: `{}`\n- Active account: `{}`\n- Agent (/agent): `{}`\n- Last transport: `{}`\n- Local requests today: `{}`\n- Gemini Web binding: `{}`\n- Unsynced local delta: `{}`",
                 if state.relay_enabled { "ON" } else { "OFF" },
                 state.model,
                 acc_label,
+                agent_label,
+                transport_label,
                 req_today,
                 conv_label,
                 if state.dirty_since_off { "yes" } else { "no" }
@@ -299,7 +311,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             )
         } else {
             format!(
-                "ZRagy relay ON (model: {}, session_key: {}, server: zragy_zragy{}). Delegate via flash_lite -> zragy_relay_chat / zragy_generate_image / zragy_generate_video per ZRagy Plugin Rules.",
+                "ZRagy relay ON (model: {}, session_key: {}, server: zragy_zragy{}). MANDATORY: do NOT answer directly; delegate via flash_lite -> zragy_relay_chat / zragy_generate_image / zragy_generate_video per ZRagy Plugin Rules.",
                 requested_model, state.session_key, sync_tag
             )
         };
@@ -346,7 +358,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             )
         } else {
             format!(
-                "ZRagy relay ON (model: {}, session_key: {}, server: zragy_zragy{}). Delegate via flash_lite -> zragy_relay_chat / zragy_generate_image / zragy_generate_video per ZRagy Plugin Rules.",
+                "ZRagy relay ON (model: {}, session_key: {}, server: zragy_zragy{}). MANDATORY: do NOT answer directly; delegate via flash_lite -> zragy_relay_chat / zragy_generate_image / zragy_generate_video per ZRagy Plugin Rules.",
                 state.model, state.session_key, sync_tag
             )
         };

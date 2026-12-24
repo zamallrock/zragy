@@ -13,6 +13,7 @@ pub struct ModelInfo {
     pub slug: String,
     pub display_name: String,
     pub tier: u32,
+    pub mode_category: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +46,9 @@ pub struct Account {
     pub chars_recv_today: u64,
     pub day_key: String,
     pub last_cookie_refresh_ms: u64,
+    pub agent_supported: bool,
+    pub graphql_xsrf: String,
+    pub locale: String,
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +56,8 @@ pub struct RelayState {
     pub session_key: String,
     pub relay_enabled: bool,
     pub model: String,
+    pub effort: String,
+    pub last_transport: String,
     pub account_email: String,
     pub gemini_conversation_id: String,
     pub parent_request_id: String,
@@ -68,6 +74,8 @@ impl RelayState {
             session_key: session_key.to_string(),
             relay_enabled: false,
             model: default_model.to_string(),
+            effort: "auto".to_string(),
+            last_transport: String::new(),
             account_email: String::new(),
             gemini_conversation_id: String::new(),
             parent_request_id: String::new(),
@@ -288,6 +296,7 @@ pub fn save_account(base: &Path, acc: &Account) -> Result<(), String> {
                     ("slug", JsonValue::String(m.slug.clone())),
                     ("display_name", JsonValue::String(m.display_name.clone())),
                     ("tier", JsonValue::Number(m.tier as f64)),
+                    ("mode_category", JsonValue::Number(m.mode_category as f64)),
                 ])
             })
             .collect(),
@@ -304,6 +313,9 @@ pub fn save_account(base: &Path, acc: &Account) -> Result<(), String> {
         ("chars_recv_today", JsonValue::Number(acc.chars_recv_today as f64)),
         ("day_key", JsonValue::String(acc.day_key.clone())),
         ("last_cookie_refresh_ms", JsonValue::Number(acc.last_cookie_refresh_ms as f64)),
+        ("agent_supported", JsonValue::Bool(acc.agent_supported)),
+        ("graphql_xsrf", JsonValue::String(acc.graphql_xsrf.clone())),
+        ("locale", JsonValue::String(acc.locale.clone())),
     ]);
     let path = accounts_dir(base).join(format!("{}.json", sanitize_session_key(&acc.id)));
     write_atomic_0600(&path, &v.to_json_pretty())
@@ -352,6 +364,10 @@ pub fn load_accounts(base: &Path) -> Vec<Account> {
                                 .unwrap_or("")
                                 .to_string(),
                             tier: m.get("tier").and_then(|t| t.as_u64()).unwrap_or(0) as u32,
+                            mode_category: m
+                                .get("mode_category")
+                                .and_then(|t| t.as_u64())
+                                .unwrap_or(0) as u32,
                         })
                     })
                     .collect()
@@ -385,6 +401,20 @@ pub fn load_accounts(base: &Path) -> Vec<Account> {
                 .get("last_cookie_refresh_ms")
                 .and_then(|x| x.as_u64())
                 .unwrap_or(0),
+            agent_supported: v
+                .get("agent_supported")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
+            graphql_xsrf: v
+                .get("graphql_xsrf")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
+            locale: v
+                .get("locale")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
         });
     }
     out.sort_by(|a, b| a.email.cmp(&b.email).then_with(|| a.id.cmp(&b.id)));
@@ -471,6 +501,17 @@ pub fn load_relay(base: &Path, session_key: &str, default_model: &str) -> RelayS
             .filter(|s| !s.is_empty())
             .unwrap_or(default_model)
             .to_string(),
+        effort: v
+            .get("effort")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("auto")
+            .to_string(),
+        last_transport: v
+            .get("last_transport")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
         account_email: v
             .get("account_email")
             .and_then(|x| x.as_str())
@@ -516,6 +557,8 @@ pub fn save_relay(base: &Path, state: &RelayState) -> Result<(), String> {
         ("session_key", JsonValue::String(state.session_key.clone())),
         ("relay_enabled", JsonValue::Bool(state.relay_enabled)),
         ("model", JsonValue::String(state.model.clone())),
+        ("effort", JsonValue::String(state.effort.clone())),
+        ("last_transport", JsonValue::String(state.last_transport.clone())),
         ("account_email", JsonValue::String(state.account_email.clone())),
         (
             "gemini_conversation_id",
