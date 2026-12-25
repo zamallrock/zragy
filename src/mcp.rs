@@ -140,6 +140,18 @@ fn list_tools_result() -> JsonValue {
                 "Start a standalone Gemini Web query (supports images/files) without toggling the active chat relay.",
                 obj(vec![
                     ("message", obj(vec![("type", JsonValue::String("string".to_string()))])),
+                    (
+                        "session_key",
+                        obj(vec![
+                            ("type", JsonValue::String("string".to_string())),
+                            (
+                                "description",
+                                JsonValue::String(
+                                    "Optional custom session key to inspect later with zragy_task_status.".to_string(),
+                                ),
+                            ),
+                        ]),
+                    ),
                     ("model", obj(vec![("type", JsonValue::String("string".to_string()))])),
                     ("effort", obj(vec![("type", JsonValue::String("string".to_string()))])),
                     ("transport", obj(vec![("type", JsonValue::String("string".to_string()))])),
@@ -164,7 +176,7 @@ fn list_tools_result() -> JsonValue {
             ),
             tool_def(
                 "zragy_generate_image",
-                "Generate or edit images directly with Gemini Web Nano Banana 3 (locked FEATURE_MODE_IMAGE_GENERATION = 14) using Gemini Web quota. Saves downloaded full-res images to /storage/emulated/0/Pictures/ZRagy/ and returns file:// links.",
+                "Generate or edit images directly with Gemini Web Nano Banana 3 (locked FEATURE_MODE_IMAGE_GENERATION = 14) using Gemini Web quota. Preview-first: caches images in ~/.config/zragy/cache/previews/ (max 40 files) and returns file:// links; users save to Pictures/ZRagy/ via /zragy save.",
                 obj(vec![
                     (
                         "prompt",
@@ -207,7 +219,7 @@ fn list_tools_result() -> JsonValue {
             ),
             tool_def(
                 "zragy_generate_video",
-                "Generate a video with Google Veo on Gemini Web (locked FEATURE_MODE_VIDEO_GENERATION = 11, supports text-to-video and image-to-video via files), poll until ready, and download the full-quality .mp4 to /storage/emulated/0/Movies/ZRagy/. Also accepts conversation_id to check/download a previously started Veo job.",
+                "Generate a video with Google Veo on Gemini Web (locked FEATURE_MODE_VIDEO_GENERATION = 11, supports text-to-video and image-to-video via files), poll until ready, and cache the .mp4 preview in ~/.config/zragy/cache/previews/ (max 40 files; users save to Movies/ZRagy/ via /zragy save). Also accepts conversation_id to check/download a previously started Veo job.",
                 obj(vec![
                     (
                         "prompt",

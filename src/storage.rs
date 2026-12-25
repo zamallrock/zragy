@@ -326,9 +326,15 @@ pub fn write_atomic_0600(path: &Path, content: &str) -> Result<(), String> {
     if let Err(e) = fs::rename(&tmp, path) {
         #[cfg(windows)]
         {
-            let _ = fs::remove_file(path);
-            if fs::rename(&tmp, path).is_ok() {
-                return Ok(());
+            if path.exists() {
+                let bak = path.with_extension(format!("bak.{}.{}", std::process::id(), now_ms()));
+                if fs::rename(path, &bak).is_ok() {
+                    if fs::rename(&tmp, path).is_ok() {
+                        let _ = fs::remove_file(&bak);
+                        return Ok(());
+                    }
+                    let _ = fs::rename(&bak, path);
+                }
             }
         }
         let _ = fs::remove_file(&tmp);

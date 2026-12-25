@@ -250,7 +250,11 @@ pub fn latest_transcript_step_index(transcript_path: &str) -> u64 {
             continue;
         }
         if let Ok(val) = parse_json(trimmed) {
-            let step = val.get("step_index").and_then(|v| v.as_u64()).unwrap_or(0);
+            let step = val
+                .get("step_index")
+                .or_else(|| val.get("stepIndex"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
             if step > max_step {
                 max_step = step;
             }
@@ -319,7 +323,11 @@ pub fn extract_transcript_context_since(
             Ok(v) => v,
             Err(_) => continue,
         };
-        let step_idx = val.get("step_index").and_then(|v| v.as_u64()).unwrap_or(0);
+        let step_idx = val
+            .get("step_index")
+            .or_else(|| val.get("stepIndex"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         if step_idx > max_in_file {
             max_in_file = step_idx;
         }

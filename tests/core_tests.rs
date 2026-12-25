@@ -2160,3 +2160,94 @@ fn test_guess_mime_type_extended_office_and_images() {
     assert_eq!(guess_mime_type("iphone.heic"), "image/heic");
     assert_eq!(guess_mime_type("iphone.heif"), "image/heif");
 }
+
+#[test]
+fn test_mcp_tools_list_preview_first_and_task_start_session_key() {
+    let dir = temp_dir("mcp-preview-schema");
+    let resp = handle_rpc_line(&dir, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#)
+        .expect("tools/list response");
+    let val = parse_json(&resp).expect("parse tools/list json");
+    let tools = val
+        .get("result")
+        .and_then(|r| r.get("tools"))
+        .and_then(|t| t.as_array())
+        .expect("tools array");
+    assert_eq!(tools.len(), 9);
+
+    let find_tool = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t.get("name").and_then(|v| v.as_str()) == Some(name))
+            .expect(name)
+    };
+
+    let task_start = find_tool("zragy_task_start");
+    let ts_props = task_start
+        .get("inputSchema")
+        .and_then(|s| s.get("properties"))
+        .expect("task_start properties");
+    assert!(ts_props.get("session_key").is_some());
+
+    let gen_img_desc = find_tool("zragy_generate_image")
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    assert!(gen_img_desc.contains("cache/previews/"));
+    assert!(gen_img_desc.contains("/zragy save"));
+    assert!(!gen_img_desc.contains("/storage/emulated/0/Pictures/ZRagy/"));
+
+    let gen_vid_desc = find_tool("zragy_generate_video")
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    assert!(gen_vid_desc.contains("cache/previews/"));
+    assert!(gen_vid_desc.contains("/zragy save"));
+    assert!(!gen_vid_desc.contains("/storage/emulated/0/Movies/ZRagy/"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_latest_transcript_step_index_supports_camel_and_snake_case() {
+    use zragy::hook_logic::latest_transcript_step_index;
+    let dir = temp_dir("step-index-dual");
+    let tpath = dir.join("transcript.jsonl");
+    fs::write(
+        &tpath,
+        concat!(
+            r#"{"step_index":4,"type":"USER_INPUT","content":"a"}"#,
+            "\n",
+            r#"{"stepIndex":7,"type":"PLANNER_RESPONSE","content":"b"}"#,
+        ),
+    )
+    .expect("write transcript");
+    assert_eq!(latest_transcript_step_index(tpath.to_str().unwrap()), 7);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_desktop_packaging_and_launcher_hardening() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let setup_cmd = fs::read_to_string(format!("{}/scripts/zragy-setup.cmd", root))
+        .expect("read zragy-setup.cmd");
+    assert!(setup_cmd.contains("UTF8Encoding]::new($false)"));
+    assert!(!setup_cmd.contains("Set-Content -Path"));
+    assert!(!setup_cmd.contains("echo %VER%>"));
+    assert!(setup_cmd.contains("$env:HOOK_EXE"));
+
+    let run_sh = fs::read_to_string(format!("{}/scripts/zragy-run.sh", root))
+        .expect("read zragy-run.sh");
+    assert!(run_sh.contains("tr -d '\\r\\n'"));
+    assert!(run_sh.contains("IS_ANDROID_BIONIC"));
+
+    let pack_py = fs::read_to_string(format!("{}/pack_plugin.py", root))
+        .expect("read pack_plugin.py");
+    assert!(pack_py.contains("scripts/zragy-setup.cmd"));
+    assert!(pack_py.contains("README.id.md"));
+
+    let release_yml = fs::read_to_string(format!("{}/.github/workflows/release.yml", root))
+        .expect("read release.yml");
+    assert!(release_yml.contains("UTF8Encoding]::new($false)"));
+    assert!(release_yml.contains("scripts/zragy-setup.cmd"));
+    assert!(release_yml.contains("README.id.md"));
+}

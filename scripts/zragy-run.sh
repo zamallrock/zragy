@@ -27,8 +27,14 @@ fi
 
 OS=""
 EXE=""
+IS_ANDROID_BIONIC=0
 case "$(uname -s 2>/dev/null || true)" in
-    Linux*) OS="linux" ;;
+    Linux*)
+        OS="linux"
+        if [ -n "${ANDROID_ROOT:-}" ] || { [ -x /system/bin/linker64 ] && [ ! -e /lib/ld-linux-aarch64.so.1 ] && [ ! -e /lib64/ld-linux-x86-64.so.2 ]; }; then
+            IS_ANDROID_BIONIC=1
+        fi
+        ;;
     Darwin*) OS="darwin" ;;
     MINGW*|MSYS*|CYGWIN*) OS="windows"; EXE=".exe" ;;
 esac
@@ -42,7 +48,7 @@ fi
 if [ "$BIN" != "--bootstrap" ] && [ -x "$CACHE_BIN/$BIN$EXE" ]; then
     CACHED_VER=""
     if [ -f "$CACHE_BIN/.version" ]; then
-        CACHED_VER=$(cat "$CACHE_BIN/.version" 2>/dev/null || true)
+        CACHED_VER=$(tr -d '\r\n' < "$CACHE_BIN/.version" 2>/dev/null || true)
     fi
     if [ "$CACHED_VER" = "$VER" ]; then
         exec "$CACHE_BIN/$BIN$EXE" "$@"
@@ -100,8 +106,8 @@ bootstrap_binaries() {
 
     INSTALLED=0
 
-    # Source 1: prebuilt GitHub Release archive (no Rust toolchain needed)
-    if [ -n "$OS" ] && [ -n "$ARCH" ] && command -v curl >/dev/null 2>&1; then
+    # Source 1: prebuilt GitHub Release archive (no Rust toolchain needed; skip glibc Linux archive on Android Bionic)
+    if [ -n "$OS" ] && [ -n "$ARCH" ] && command -v curl >/dev/null 2>&1 && { [ "$OS" != "linux" ] || [ "$IS_ANDROID_BIONIC" -eq 0 ]; }; then
         TMP_BASE="${TMPDIR:-${PREFIX:+$PREFIX/tmp}}"
         TMP_BASE="${TMP_BASE:-/tmp}"
         TMP_WORK="$TMP_BASE/zragy-dl-$$"
