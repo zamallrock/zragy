@@ -31,13 +31,12 @@
 
 ### Antigravity Desktop (macOS, Linux, Windows)
 
-```bash
-agy plugin install https://github.com/zamallrock/zragy
-```
-
-- **macOS / Linux:** `scripts/zragy-run.sh` fetches the prebuilt native binary automatically (or compiles locally if `cargo` is available).
-- **Windows:** Run `/zragy-setup` once after installing (or run `scripts\zragy-setup.cmd`) to download `zragy-windows-x86_64.zip` and configure `hooks.json` / `mcp_config.json` to launch native `.exe` binaries directly, then restart Antigravity Desktop.
-- **Login & accounts:** Run `/zragy-login` to sign in via an isolated per-account browser profile (loopback CDP, with `--headless=new` refresh and `/zragy-login /path/to/cookies.txt` fallback). Repeat to add more accounts, switch with `zragy_account` or `~/.config/zragy/bin/zragy account use <email>`, and sign out with `/zragy-logout`.
+1. **Install:**
+   ```bash
+   agy plugin install https://github.com/zamallrock/zragy
+   ```
+2. **Setup:** On **Windows**, run `/zragy-setup` once (or `scripts\zragy-setup.cmd`) to download `zragy-windows-x86_64.zip` and configure `hooks.json` / `mcp_config.json` to launch native `.exe` binaries directly, then restart Antigravity Desktop. On **macOS / Linux**, `scripts/zragy-run.sh` fetches the prebuilt native binary automatically (or compiles locally if `cargo` is available).
+3. **Login & accounts:** Run `/zragy-login` to sign in via an isolated per-account browser profile (loopback CDP, with `--headless=new` refresh and `/zragy-login /path/to/cookies.txt` fallback). Repeat to add more accounts, switch with `zragy_account` or `~/.config/zragy/bin/zragy account use <email>`, and sign out with `/zragy-logout`.
 
 ### Antigravity ZR (Android)
 
@@ -71,15 +70,15 @@ Turn ZRagy on once per chat with `/zragy` (auto-best) or `/zragy-<model>` (for e
 
 | Command | Action |
 | :--- | :--- |
+| `/zragy-setup` | **Desktop Windows only.** Download `zragy-windows-x86_64.zip` and configure direct `.exe` hooks/MCP. |
+| `/zragy-login` | **Desktop only.** Sign in via isolated browser window (or `cookies.txt` path) and sync models. |
 | `/zragy` | Enable Gemini Web relay using `auto-best` (highest available tier). |
 | `/zragy-<slug>` | Dynamic model command synced from your active account (e.g. `auto`, `helium`, `neon`, `carbon`, `deep-think`, `ultra`). Stale commands are removed on account switch. |
 | `@local <prompt>` | Bypass ZRagy for a single turn and run straight on Antigravity Local while keeping relay ON. |
-| `/zragy-off` | Turn off relay immediately and return to local Antigravity (keeps the bound Gemini Web thread intact). |
 | `/zragy-status` | Show relay ON/OFF, `Direct 0-token`, model, active account, `/agent` support, last transport, daily count, binding, and unsynced delta (0 local tokens). |
+| `/zragy-off` | Turn off relay immediately and return to local Antigravity (keeps the bound Gemini Web thread intact). |
 | `/zragy-reset` | Clear bound Gemini Web thread ID and advance `last_synced_step_index` for a clean session (0 local tokens). |
-| `/zragy-login` | **Desktop only.** Sign in via isolated browser window (or `cookies.txt` path) and sync models. |
 | `/zragy-logout` | **Desktop only.** Sign out active account (or `<email>` / `all`), clear its profile, switch to backup if present, and resync models. |
-| `/zragy-setup` | **Desktop Windows only.** Download `zragy-windows-x86_64.zip` and configure direct `.exe` hooks/MCP. |
 
 ### Optional Media Commands
 

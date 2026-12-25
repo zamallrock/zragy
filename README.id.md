@@ -31,13 +31,12 @@
 
 ### Antigravity Desktop (macOS, Linux, Windows)
 
-```bash
-agy plugin install https://github.com/zamallrock/zragy
-```
-
-- **macOS / Linux:** `scripts/zragy-run.sh` mengunduh binary native siap pakai secara otomatis (atau mengompilasi lokal bila `cargo` tersedia).
-- **Windows:** Jalankan `/zragy-setup` sekali setelah instalasi (atau jalankan `scripts\zragy-setup.cmd`) untuk mengunduh `zragy-windows-x86_64.zip` dan mengatur `hooks.json` / `mcp_config.json` agar langsung menjalankan file `.exe` native, lalu restart Antigravity Desktop.
-- **Login & multi-akun:** Jalankan `/zragy-login` untuk masuk lewat jendela browser terisolasi per akun (loopback CDP, dengan refresh `--headless=new` dan fallback `/zragy-login /path/to/cookies.txt`). Ulangi untuk menambah akun lain, ganti lewat `zragy_account` atau `~/.config/zragy/bin/zragy account use <email>`, dan keluar dengan `/zragy-logout`.
+1. **Instal:**
+   ```bash
+   agy plugin install https://github.com/zamallrock/zragy
+   ```
+2. **Setup:** Di **Windows**, jalankan `/zragy-setup` sekali (atau `scripts\zragy-setup.cmd`) untuk mengunduh `zragy-windows-x86_64.zip` dan mengatur `hooks.json` / `mcp_config.json` agar langsung menjalankan file `.exe` native, lalu restart Antigravity Desktop. Di **macOS / Linux**, `scripts/zragy-run.sh` mengunduh binary native siap pakai secara otomatis (atau mengompilasi lokal bila `cargo` tersedia).
+3. **Login & multi-akun:** Jalankan `/zragy-login` untuk masuk lewat jendela browser terisolasi per akun (loopback CDP, dengan refresh `--headless=new` dan fallback `/zragy-login /path/to/cookies.txt`). Ulangi untuk menambah akun lain, ganti lewat `zragy_account` atau `~/.config/zragy/bin/zragy account use <email>`, dan keluar dengan `/zragy-logout`.
 
 ### Antigravity ZR (Android)
 
@@ -71,15 +70,15 @@ Aktifkan ZRagy sekali per chat dengan `/zragy` (auto-best) atau `/zragy-<model>`
 
 | Perintah | Fungsi |
 | :--- | :--- |
+| `/zragy-setup` | **Khusus Desktop Windows.** Unduh `zragy-windows-x86_64.zip` dan atur hook/MCP `.exe` langsung. |
+| `/zragy-login` | **Khusus Desktop.** Login lewat jendela browser terisolasi (atau path `cookies.txt`) dan sinkronkan model. |
 | `/zragy` | Aktifkan relay Gemini Web dengan `auto-best` (tier tertinggi yang tersedia). |
 | `/zragy-<slug>` | Perintah model dinamis sesuai akun aktif (contoh: `auto`, `helium`, `neon`, `carbon`, `deep-think`, `ultra`). Model yang tidak tersedia dihapus otomatis saat ganti akun. |
 | `@local <prompt>` | Lewati ZRagy untuk satu giliran dan jalankan langsung di Antigravity Lokal sambil menjaga relay tetap ON. |
-| `/zragy-off` | Matikan relay segera dan kembali ke Antigravity lokal (ikatan thread Gemini Web tetap disimpan). |
 | `/zragy-status` | Tampilkan status ON/OFF, `Direct 0-token`, model, akun aktif, dukungan `/agent`, transport terakhir, hitungan harian, ikatan thread, dan delta belum tersinkron (0 token lokal). |
+| `/zragy-off` | Matikan relay segera dan kembali ke Antigravity lokal (ikatan thread Gemini Web tetap disimpan). |
 | `/zragy-reset` | Hapus ID thread Gemini Web yang terikat dan majukan `last_synced_step_index` agar sesi baru bersih (0 token lokal). |
-| `/zragy-login` | **Khusus Desktop.** Login lewat jendela browser terisolasi (atau path `cookies.txt`) dan sinkronkan model. |
 | `/zragy-logout` | **Khusus Desktop.** Keluarkan akun aktif (atau `<email>` / `all`), hapus profilnya, beralih ke akun cadangan bila ada, dan sinkronkan ulang model. |
-| `/zragy-setup` | **Khusus Desktop Windows.** Unduh `zragy-windows-x86_64.zip` dan atur hook/MCP `.exe` langsung. |
 
 ### Perintah Media Opsional
 
