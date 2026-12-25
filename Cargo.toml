@@ -3,7 +3,7 @@ name = "zragy"
 version = "1.3.3-zr"
 edition = "2021"
 license = "Apache-2.0"
-description = "Clean-room Pure Rust plugin connecting Gemini Web quota with Antigravity ZR Android and Desktop."
+description = "ZRagy is a clean-room Pure Rust plugin for Antigravity Desktop and Antigravity ZR (Android) that connects your separate Gemini Web quota with 1-to-1 bound, two-way synced conversations."
 authors = ["zamallrock"]
 
 [lib]

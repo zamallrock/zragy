@@ -181,6 +181,19 @@ if os.path.isdir(android_inst):
         if os.path.exists(os.path.join(android_inst, bad)):
             fail(f"Forbidden path present in installed Android plugin: {bad}")
 
+# catalog.json ZRagy hooksJson timeout check
+cat_path = os.path.join(android_plugins, "catalog.json")
+if os.path.isfile(cat_path):
+    cat = load_json(cat_path)
+    zdetail = cat.get("details", {}).get("antigravity-android-zr/plugin/zragy", {})
+    hooks_str = zdetail.get("plugin", {}).get("hooksJson", "")
+    if not hooks_str:
+        fail("catalog.json ZRagy plugin.hooksJson is missing")
+    ch = json.loads(hooks_str)
+    cpre = ch.get("zragy", {}).get("PreInvocation", [])
+    if not cpre or cpre[0].get("timeout") != 180:
+        fail(f"catalog.json ZRagy hooksJson must have timeout == 180 (got {cpre})")
+
 print("PASS [2/5]: Desktop vs Android separation verified (timeouts=180, no cross-leaks, bin mode 0o755).")
 PY
 
@@ -224,6 +237,14 @@ readme = read_text(os.path.join(repo_dir, "README.md"))
 badge_ver = ver.replace("-", "--")
 if f"version-{badge_ver}-" not in readme or f'alt="v{ver}"' not in readme:
     fail(f"zragy/README.md badge missing version {ver}")
+
+# zragy/README.id.md badge
+readme_id_path = os.path.join(repo_dir, "README.id.md")
+if not os.path.isfile(readme_id_path):
+    fail("zragy/README.id.md is missing")
+readme_id = read_text(readme_id_path)
+if f"version-{badge_ver}-" not in readme_id or f'alt="v{ver}"' not in readme_id:
+    fail(f"zragy/README.id.md badge missing version {ver}")
 
 # zragy/scripts/zragy-setup.cmd
 setup_cmd = read_text(os.path.join(repo_dir, "scripts", "zragy-setup.cmd"))
