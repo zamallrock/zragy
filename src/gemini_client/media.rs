@@ -63,22 +63,114 @@ pub fn guess_mime_type(path: &str) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "gif" => "image/gif",
+        "svg" => "image/svg+xml",
         "pdf" => "application/pdf",
-        "txt" | "log" => "text/plain",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "txt" | "log" | "toml" | "kt" => "text/plain",
         "md" => "text/markdown",
         "json" => "application/json",
         "csv" => "text/csv",
+        "yaml" | "yml" => "text/yaml",
+        "sh" => "text/x-shellscript",
         "py" => "text/x-python",
         "rs" => "text/rust",
+        "go" => "text/x-go",
+        "java" => "text/x-java",
+        "c" | "h" => "text/x-c",
+        "cpp" | "cc" | "hpp" => "text/x-c++",
+        "sql" => "text/x-sql",
+        "css" => "text/css",
         "js" | "mjs" | "cjs" => "text/javascript",
         "ts" | "tsx" => "text/typescript",
         "html" | "htm" => "text/html",
         "xml" => "application/xml",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
-        "mp4" => "video/mp4",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "opus" => "audio/opus",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
         _ => "application/octet-stream",
     }
+}
+
+pub fn is_video_ext(path: &str) -> bool {
+    matches!(
+        Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v")
+    )
+}
+
+struct TempFileGuard(Option<PathBuf>);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+fn compress_video_for_upload(src: &Path, orig_len: u64) -> Option<PathBuf> {
+    let out = env::temp_dir().join(format!("zragy-vid-{}-{}.mp4", std::process::id(), now_ms()));
+    let run_pass = |fps_args: &[&str], vf: &str| -> bool {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.arg("-y")
+            .arg("-v")
+            .arg("error")
+            .arg("-skip_frame")
+            .arg("nokey")
+            .arg("-i")
+            .arg(src)
+            .arg("-vf")
+            .arg(vf);
+        for a in fps_args {
+            cmd.arg(a);
+        }
+        cmd.arg("-c:v")
+            .arg("libx264")
+            .arg("-crf")
+            .arg("32")
+            .arg("-preset")
+            .arg("ultrafast")
+            .arg("-c:a")
+            .arg("aac")
+            .arg("-ac")
+            .arg("1")
+            .arg("-b:a")
+            .arg("48k")
+            .arg("-movflags")
+            .arg("+faststart")
+            .arg(&out)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.status().map(|s| s.success()).unwrap_or(false)
+    };
+
+    let ok = run_pass(&["-fps_mode", "vfr"], "scale='min(360,iw)':-2")
+        || run_pass(&[], "scale='min(360,iw)':-2,fps=1");
+    if ok {
+        if let Ok(m) = fs::metadata(&out) {
+            if m.len() > 0 && m.len() < orig_len {
+                return Some(out);
+            }
+        }
+    }
+    let _ = fs::remove_file(&out);
+    None
 }
 
 pub fn detect_image_ext(bytes: &[u8]) -> Option<&'static str> {
@@ -229,15 +321,44 @@ pub fn upload_file(cookie: &str, file_path: &str) -> Result<UploadedFile, Client
     if len == 0 {
         return Err(ClientError::Network(format!("file is empty: {:?}", p)));
     }
-    if len > 25 * 1024 * 1024 {
-        return Err(ClientError::Network(format!("file exceeds 25 MB limit: {:?}", p)));
+    let is_video = is_video_ext(file_path);
+    let _temp_guard = if is_video && len > 2 * 1024 * 1024 && len <= 200 * 1024 * 1024 {
+        TempFileGuard(compress_video_for_upload(p, len))
+    } else {
+        TempFileGuard(None)
+    };
+    let (upload_path_buf, upload_len, mime, filename) = if let Some(ref comp) = _temp_guard.0 {
+        let comp_len = fs::metadata(comp).map(|m| m.len()).unwrap_or(len);
+        let stem = p
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or("video");
+        (
+            comp.clone(),
+            comp_len,
+            "video/mp4",
+            format!("{}.mp4", stem),
+        )
+    } else {
+        let fname = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("attachment")
+            .to_string();
+        (p.to_path_buf(), len, guess_mime_type(file_path), fname)
+    };
+    if upload_len > 25 * 1024 * 1024 {
+        let hint = if is_video {
+            " (install ffmpeg to auto-compress large videos)"
+        } else {
+            ""
+        };
+        return Err(ClientError::Network(format!(
+            "file exceeds 25 MB limit{}: {:?}",
+            hint, p
+        )));
     }
-    let filename = p
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("attachment")
-        .to_string();
-    let mime = guess_mime_type(file_path);
+    let upload_path_str = upload_path_buf.to_string_lossy().to_string();
 
     let mut cfg = String::new();
     cfg.push_str("url = \"https://push.clients6.google.com/upload/\"\n");
@@ -245,7 +366,8 @@ pub fn upload_file(cookie: &str, file_path: &str) -> Result<UploadedFile, Client
     cfg.push_str("silent\n");
     cfg.push_str("show-error\n");
     cfg.push_str("compressed\n");
-    cfg.push_str("max-time = 60\n");
+    cfg.push_str("max-time = 90\n");
+    cfg.push_str("header = \"Expect:\"\n");
     cfg.push_str("write-out = \"\\n__ZRAGY_HTTP__:%{http_code}\"\n");
     cfg.push_str("user-agent = \"Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36\"\n");
     if !cookie.trim().is_empty() {
@@ -254,11 +376,11 @@ pub fn upload_file(cookie: &str, file_path: &str) -> Result<UploadedFile, Client
     cfg.push_str("header = \"Push-ID: feeds/mcudyrk2a4khkz\"\n");
     cfg.push_str("header = \"X-Goog-Upload-Command: upload, finalize\"\n");
     cfg.push_str("header = \"X-Goog-Upload-Protocol: raw\"\n");
-    cfg.push_str(&format!("header = \"X-Goog-Upload-Header-Content-Length: {}\"\n", len));
+    cfg.push_str(&format!("header = \"X-Goog-Upload-Header-Content-Length: {}\"\n", upload_len));
     cfg.push_str(&format!("header = \"X-Goog-Upload-Header-Content-Type: {}\"\n", mime));
     cfg.push_str("header = \"Origin: https://gemini.google.com\"\n");
     cfg.push_str("header = \"Referer: https://gemini.google.com/\"\n");
-    cfg.push_str(&format!("data-binary = \"@{}\"\n", curl_escape_cfg(file_path)));
+    cfg.push_str(&format!("data-binary = \"@{}\"\n", curl_escape_cfg(&upload_path_str)));
 
     let mut cmd = Command::new("curl");
     cmd.arg("--config").arg("-");

@@ -11,8 +11,8 @@ use zragy::gemini_client::{
 };
 use zragy::storage::{
     account_id_from_email, current_day_key, load_accounts, load_config, now_ms,
-    parse_netscape_cookies_txt, pick_ready_account, record_usage, remove_account, save_account,
-    save_config, sync_dynamic_model_skills, zragy_home, Account,
+    parse_netscape_cookies_txt, pick_ready_account, record_usage, remove_account,
+    remove_all_accounts, save_account, save_config, sync_dynamic_model_skills, zragy_home, Account,
 };
 
 fn usage() {
@@ -22,6 +22,7 @@ fn usage() {
            zragy version\n\
            zragy status\n\
            zragy login [--timeout <secs>] [--cookies <path>] [--email <email>]\n\
+           zragy logout [<email_or_id>|all]\n\
            zragy sync\n\
            zragy refresh-cookies\n\
            zragy sync-skills\n\
@@ -49,6 +50,75 @@ fn main() {
     let base = zragy_home();
 
     match args[0].as_str() {
+        "logout" => {
+            let target = args.get(1).map(|s| s.trim()).unwrap_or("");
+            if target.eq_ignore_ascii_case("all") {
+                match remove_all_accounts(&base) {
+                    Ok(removed) => {
+                        let _ = sync_dynamic_model_skills(&base, None);
+                        if removed.is_empty() {
+                            println!("No accounts signed in.");
+                        } else {
+                            println!("logged out all ({}): {}", removed.len(), removed.join(", "));
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("logout failed: {}", e);
+                        process::exit(1);
+                    }
+                }
+            } else {
+                let accounts = load_accounts(&base);
+                let cfg = load_config(&base);
+                let now = now_ms();
+                let picked = if target.is_empty() {
+                    pick_ready_account(&accounts, &cfg.active_account_id, now)
+                        .or_else(|| accounts.iter().find(|a| a.id == cfg.active_account_id))
+                        .or_else(|| accounts.first())
+                } else {
+                    accounts
+                        .iter()
+                        .find(|a| a.id == target || a.email.eq_ignore_ascii_case(target))
+                };
+                let acc = match picked {
+                    Some(a) => a.clone(),
+                    None => {
+                        if target.is_empty() {
+                            println!("No accounts signed in.");
+                            return;
+                        } else {
+                            eprintln!("Account not found: {}", target);
+                            process::exit(1);
+                        }
+                    }
+                };
+                match remove_account(&base, &acc.id) {
+                    Ok(_) => {
+                        let _ = sync_dynamic_model_skills(&base, None);
+                        let label = if acc.email.is_empty() {
+                            &acc.id
+                        } else {
+                            &acc.email
+                        };
+                        let remaining = load_accounts(&base);
+                        if let Some(next) = remaining.first() {
+                            let next_label = if next.email.is_empty() {
+                                &next.id
+                            } else {
+                                &next.email
+                            };
+                            println!("logged out: {} (active now: {})", label, next_label);
+                        } else {
+                            println!("logged out: {} (no remaining accounts)", label);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("logout failed: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
+        }
         "version" | "--version" | "-V" => {
             println!("zragy {}", env!("CARGO_PKG_VERSION"));
         }

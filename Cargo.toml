@@ -1,6 +1,6 @@
 [package]
 name = "zragy"
-version = "1.3.1-zr"
+version = "1.3.2-zr"
 edition = "2021"
 license = "Apache-2.0"
 description = "Clean-room Pure Rust plugin connecting Gemini Web quota with Antigravity ZR Android and Desktop."

@@ -4,7 +4,7 @@
       {
         "type": "command",
         "command": "sh ./scripts/zragy-run.sh zragy-hook",
-        "timeout": 90
+        "timeout": 180
       }
     ]
   }

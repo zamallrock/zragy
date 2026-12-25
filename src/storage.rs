@@ -433,14 +433,51 @@ pub fn remove_account(base: &Path, id_or_email: &str) -> Result<bool, String> {
         if path.exists() {
             fs::remove_file(&path).map_err(|e| format!("remove {:?}: {}", path, e))?;
         }
+        let profile_key = if acc.email.is_empty() {
+            &acc.id
+        } else {
+            &acc.email
+        };
+        let prof_dir = crate::desktop_login::profile_dir_for_email(base, profile_key);
+        if prof_dir.exists() {
+            let _ = fs::remove_dir_all(&prof_dir);
+        }
         let mut cfg = load_config(base);
         if cfg.active_account_id == acc.id {
-            cfg.active_account_id = String::new();
+            let remaining = load_accounts(base);
+            cfg.active_account_id = remaining.first().map(|a| a.id.clone()).unwrap_or_default();
             let _ = save_config(base, &cfg);
         }
         return Ok(true);
     }
     Ok(false)
+}
+
+pub fn remove_all_accounts(base: &Path) -> Result<Vec<String>, String> {
+    let accounts = load_accounts(base);
+    let mut removed = Vec::with_capacity(accounts.len());
+    for acc in accounts {
+        let path = accounts_dir(base).join(format!("{}.json", sanitize_session_key(&acc.id)));
+        if path.exists() {
+            fs::remove_file(&path).map_err(|e| format!("remove {:?}: {}", path, e))?;
+        }
+        let label = if acc.email.is_empty() {
+            acc.id.clone()
+        } else {
+            acc.email.clone()
+        };
+        removed.push(label);
+    }
+    let profiles_root = base.join("profiles");
+    if profiles_root.exists() {
+        let _ = fs::remove_dir_all(&profiles_root);
+    }
+    let mut cfg = load_config(base);
+    if !cfg.active_account_id.is_empty() {
+        cfg.active_account_id = String::new();
+        let _ = save_config(base, &cfg);
+    }
+    Ok(removed)
 }
 
 pub fn pick_ready_account<'a>(
@@ -632,6 +669,7 @@ const CORE_STATIC_SKILLS: &[&str] = &[
     "zragy",
     "zragy-banana",
     "zragy-login",
+    "zragy-logout",
     "zragy-setup",
     "zragy-veo",
     "zragy-off",
@@ -645,6 +683,7 @@ const RESERVED_MODEL_SLUGS: &[&str] = &[
     "status",
     "reset",
     "login",
+    "logout",
     "setup",
     "banana",
     "nano-banana",

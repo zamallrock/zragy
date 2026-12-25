@@ -6,8 +6,8 @@ use crate::gemini_client::{
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
     load_accounts, load_config, load_relay, mark_rate_limited_429, now_ms, pick_ready_account,
-    record_usage, relay_exists, save_relay, sync_dynamic_model_skills_if_changed, Config,
-    RelayState,
+    record_usage, relay_exists, remove_account, remove_all_accounts, save_relay,
+    sync_dynamic_model_skills, sync_dynamic_model_skills_if_changed, Config, RelayState,
 };
 use std::env;
 use std::fs::File;
@@ -459,7 +459,7 @@ pub fn extract_latest_user_media(transcript_path: &str) -> Vec<String> {
         Err(_) => return Vec::new(),
     };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let max_bytes: u64 = 32 * 1024;
+    let max_bytes: u64 = 64 * 1024;
     let start = len.saturating_sub(max_bytes);
     if start > 0 && f.seek(SeekFrom::Start(start)).is_err() {
         return Vec::new();
@@ -515,14 +515,51 @@ pub fn extract_latest_user_media(transcript_path: &str) -> Vec<String> {
     Vec::new()
 }
 
+pub const DEFAULT_MEDIA_PROMPT: &str = "Analyze the attached file(s) and summarize or describe their content.";
+
+pub fn extract_input_media(input: &JsonValue, transcript_path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in ["attachments", "media", "files", "images"] {
+        if let Some(arr) = input.get(key).and_then(|v| v.as_array()) {
+            for item in arr {
+                let raw = if let Some(s) = item.as_str() {
+                    s.trim()
+                } else {
+                    item.get("uri")
+                        .or_else(|| item.get("path"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                };
+                if raw.is_empty() {
+                    continue;
+                }
+                let cleaned = normalize_media_uri(raw);
+                if !cleaned.is_empty()
+                    && Path::new(cleaned).is_file()
+                    && !out.iter().any(|existing: &String| existing == cleaned)
+                {
+                    out.push(cleaned.to_string());
+                }
+            }
+        }
+    }
+    for path in extract_latest_user_media(transcript_path) {
+        if !out.iter().any(|existing: &String| existing == &path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
 fn execute_direct_relay_turn(
     base: &Path,
     cfg: &Config,
     state: &mut RelayState,
     prompt: &str,
+    media_files: &[String],
     transcript_path: &str,
 ) -> Result<DirectRelayOutcome, String> {
-    let media_files = extract_latest_user_media(transcript_path);
     let mut accounts = load_accounts(base);
     if accounts.is_empty() {
         return Err("no_accounts".to_string());
@@ -617,7 +654,7 @@ fn execute_direct_relay_turn(
                 use_req,
                 use_resp,
                 &ctx_for_call,
-                &[],
+                media_files,
                 None,
                 "auto",
             );
@@ -810,10 +847,6 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
         .unwrap_or("")
         .trim();
 
-    if last_input.is_empty() {
-        return "{}".to_string();
-    }
-
     // Skip duplicate hook injections triggered by subagent/task wakeups instead of a new user turn.
     if is_non_user_wakeup(&input) {
         return "{}".to_string();
@@ -825,6 +858,11 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim();
+
+    let input_media = extract_input_media(&input, transcript_path);
+    if last_input.is_empty() && input_media.is_empty() {
+        return "{}".to_string();
+    }
 
     let cfg = load_config(base);
     let mut state = load_relay(base, conv_id, &cfg.default_model);
@@ -928,6 +966,122 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             return hook_result(vec![system_step(&call_note, None)], false);
         }
 
+        if cmd == "/zragy-logout"
+            || (cmd == "/zragy"
+                && (rest.eq_ignore_ascii_case("logout")
+                    || rest.to_ascii_lowercase().starts_with("logout ")))
+        {
+            let target_arg = if cmd == "/zragy-logout" {
+                rest.trim()
+            } else {
+                rest[6..].trim()
+            };
+            if target_arg.eq_ignore_ascii_case("all") {
+                return match remove_all_accounts(base) {
+                    Ok(removed) => {
+                        let _ = sync_dynamic_model_skills(base, None);
+                        state.gemini_conversation_id.clear();
+                        state.parent_request_id.clear();
+                        state.parent_response_id.clear();
+                        state.account_email.clear();
+                        state.relay_enabled = false;
+                        let _ = save_relay(base, &state);
+                        let msg = if removed.is_empty() {
+                            "No Gemini Web account is currently signed in.".to_string()
+                        } else {
+                            format!(
+                                "ZRagy logged out all accounts ({}): {}. Dynamic model skills cleared.",
+                                removed.len(),
+                                removed.join(", ")
+                            )
+                        };
+                        hook_result(vec![system_step("", Some(&msg))], true)
+                    }
+                    Err(e) => hook_result(
+                        vec![system_step("", Some(&format!("ZRagy logout failed: {}", e)))],
+                        true,
+                    ),
+                };
+            }
+
+            let target_acc = if target_arg.is_empty() {
+                pick_ready_account(&accounts, &cfg.active_account_id, now)
+                    .or_else(|| accounts.iter().find(|a| a.id == cfg.active_account_id))
+                    .or_else(|| accounts.first())
+            } else {
+                accounts
+                    .iter()
+                    .find(|a| a.id == target_arg || a.email.eq_ignore_ascii_case(target_arg))
+            };
+            let target = match target_acc {
+                Some(a) => a.clone(),
+                None => {
+                    let msg = if target_arg.is_empty() {
+                        "No Gemini Web account is currently signed in.".to_string()
+                    } else {
+                        format!("Account not found: {}", target_arg)
+                    };
+                    return hook_result(vec![system_step("", Some(&msg))], true);
+                }
+            };
+            let target_label = if target.email.is_empty() {
+                target.id.clone()
+            } else {
+                target.email.clone()
+            };
+            return match remove_account(base, &target.id) {
+                Ok(_) => {
+                    let _ = sync_dynamic_model_skills(base, None);
+                    let remaining = load_accounts(base);
+                    let new_cfg = load_config(base);
+                    let new_active = pick_ready_account(&remaining, &new_cfg.active_account_id, now)
+                        .or_else(|| remaining.first());
+                    let matched_session = !state.account_email.is_empty()
+                        && (state.account_email.eq_ignore_ascii_case(&target.email)
+                            || state.account_email == target.id);
+                    if matched_session || remaining.is_empty() {
+                        state.gemini_conversation_id.clear();
+                        state.parent_request_id.clear();
+                        state.parent_response_id.clear();
+                        state.account_email = new_active
+                            .map(|a| {
+                                if a.email.is_empty() {
+                                    a.id.clone()
+                                } else {
+                                    a.email.clone()
+                                }
+                            })
+                            .unwrap_or_default();
+                        if remaining.is_empty() {
+                            state.relay_enabled = false;
+                        }
+                        let _ = save_relay(base, &state);
+                    }
+                    let msg = if let Some(next_acc) = new_active {
+                        let next_label = if next_acc.email.is_empty() {
+                            &next_acc.id
+                        } else {
+                            &next_acc.email
+                        };
+                        format!(
+                            "ZRagy logged out `{}`. Switched active account to `{}` and resynced dynamic model skills.",
+                            target_label, next_label
+                        )
+                    } else {
+                        format!(
+                            "ZRagy logged out `{}`. No remaining accounts; dynamic model skills cleared.",
+                            target_label
+                        )
+                    };
+                    hook_result(vec![system_step("", Some(&msg))], true)
+                }
+                Err(e) => hook_result(
+                    vec![system_step("", Some(&format!("ZRagy logout failed: {}", e)))],
+                    true,
+                ),
+            };
+        }
+
         // Activate /zragy or /zragy-<slug>.
         let requested_model = if let Some(slug) = cmd.strip_prefix("/zragy-") {
             match slug.to_ascii_lowercase().as_str() {
@@ -957,16 +1111,27 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             && !is_veo
             && direct_hook_enabled()
             && has_ready_account
-            && !has_input_attachments(&input, last_input)
         {
-            if rest.is_empty() {
+            if rest.is_empty() && input_media.is_empty() {
                 let msg = format!(
                     "ZRagy ON (`{}` | direct 0-token). Chat teks biasa langsung dijawab Gemini Web tanpa memotong kuota Antigravity.",
                     requested_model
                 );
                 return hook_result(vec![system_step("", Some(&msg))], true);
             }
-            return match execute_direct_relay_turn(base, &cfg, &mut state, rest, transcript_path) {
+            let effective_prompt = if rest.is_empty() {
+                DEFAULT_MEDIA_PROMPT
+            } else {
+                rest
+            };
+            return match execute_direct_relay_turn(
+                base,
+                &cfg,
+                &mut state,
+                effective_prompt,
+                &input_media,
+                transcript_path,
+            ) {
                 Ok(DirectRelayOutcome::Reply(text)) => {
                     hook_result(vec![system_step(&text, Some(&text))], true)
                 }
@@ -979,11 +1144,13 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                     }
                 }
                 Err(e) => {
+                    state.dirty_since_off = true;
+                    let _ = save_relay(base, &state);
                     let md = format!(
                         "**ZRagy Direct Relay Error**\n{}\n\n> [ZRagy | {} | direct | 0 Antigravity tokens]",
                         e, state.model
                     );
-                    hook_result(vec![system_step("", Some(&md))], true)
+                    hook_result(vec![system_step(&md, Some(&md))], true)
                 }
             };
         }
@@ -1057,19 +1224,23 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             }
             return "{}".to_string();
         }
-        let has_attachments = has_input_attachments(&input, last_input);
         let has_ready_account = pick_ready_account(&accounts, &cfg.active_account_id, now).is_some();
         if state.model != "veo"
             && state.model != "banana"
-            && !has_attachments
             && direct_hook_enabled()
             && has_ready_account
         {
+            let effective_prompt = if last_input.is_empty() {
+                DEFAULT_MEDIA_PROMPT
+            } else {
+                last_input
+            };
             return match execute_direct_relay_turn(
                 base,
                 &cfg,
                 &mut state,
-                last_input,
+                effective_prompt,
+                &input_media,
                 transcript_path,
             ) {
                 Ok(DirectRelayOutcome::Reply(text)) => {
@@ -1084,11 +1255,13 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                     }
                 }
                 Err(e) => {
+                    state.dirty_since_off = true;
+                    let _ = save_relay(base, &state);
                     let md = format!(
                         "**ZRagy Direct Relay Error**\n{}\n\n> [ZRagy | {} | direct | 0 Antigravity tokens]",
                         e, state.model
                     );
-                    hook_result(vec![system_step("", Some(&md))], true)
+                    hook_result(vec![system_step(&md, Some(&md))], true)
                 }
             };
         }

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.3.1--zr-6D28D9" alt="v1.3.1-zr">
+  <img src="https://img.shields.io/badge/version-1.3.2--zr-6D28D9" alt="v1.3.2-zr">
   <img src="https://img.shields.io/badge/Desktop%20%2B%20Android-compatible-0E7490" alt="Desktop and Android">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-FBBF24" alt="Apache 2.0 License"></a>
 </p>
@@ -118,18 +118,19 @@ Advanced fallback: tap **Advanced: Import cookies.txt** in Settings.
 | Binary | Role |
 | :--- | :--- |
 | `zragy` | CLI for status, model sync, dynamic skill sync, chat, Nano Banana 3, Google Veo, history, config, and account management. |
-| `zragy-hook` | `PreInvocation` hook (`90s` timeout) emitting strict `PreInvocationHookResult` protojson with `invocationNum == 0` debouncing, subagent/wakeup guards, direct 0-token Gemini Web relay (`ZRAGY_HOOK_DIRECT=0` disables direct mode), Hybrid Auto-Handoff, 2-way delta sync (`last_synced_step_index`), and 0-token local commands (`/zragy-off`, `/zragy-status`, `/zragy-reset`). |
+| `zragy-hook` | `PreInvocation` hook (`180s` timeout) emitting strict `PreInvocationHookResult` protojson with `invocationNum == 0` debouncing, subagent/wakeup guards, direct 0-token Gemini Web relay (`ZRAGY_HOOK_DIRECT=0` disables direct mode), Hybrid Auto-Handoff, 2-way delta sync (`last_synced_step_index`), and 0-token local commands (`/zragy-off`, `/zragy-status`, `/zragy-reset`). |
 | `zragy-mcp` | JSON-RPC 2.0 MCP stdio server exposing 9 tools for relay chat, media generation, model sync, account switching, and chat history. |
 
 ---
 
 ## Slash Commands
 
-### Core Static Commands (8 on Desktop, 6 on Android)
+### Core Static Commands (9 on Desktop, 6 on Android)
 | Command | Action |
 | :--- | :--- |
 | `/zragy` | Enable Gemini Web relay using `auto-best` (highest available tier). |
 | `/zragy-login` | **Desktop only.** Sign in via an isolated browser window (or pass a `cookies.txt` path) and sync dynamic models. (Android uses Settings WebView.) |
+| `/zragy-logout` | **Desktop only.** Sign out the active account (or pass an email / `all`), clear its isolated browser profile, auto-switch to any remaining backup account, and resync dynamic models. (Android uses Settings WebView.) |
 | `/zragy-setup` | **Desktop Windows only.** Download `zragy-windows-x86_64.zip` and configure `hooks.json` / `mcp_config.json` to launch native `.exe` binaries directly (not needed on macOS, Linux, or Android). |
 | `/zragy-banana` | Lock the conversation to **Nano Banana 3** (`FEATURE_MODE_IMAGE_GENERATION = 14`) for image generation and editing. |
 | `/zragy-veo` | Lock the conversation to **Google Veo** (`FEATURE_MODE_VIDEO_GENERATION = 11`) for text-to-video and image-to-video. Alias: `/zragy-video`. |

@@ -9,7 +9,7 @@ if defined USERPROFILE (
     set "CACHE_BIN=%HOME%\.config\zragy\bin"
 )
 
-set "VER=1.3.1-zr"
+set "VER=1.3.2-zr"
 if exist "%PLUGIN_DIR%\plugin.json" (
     for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "(Get-Content -Raw '%PLUGIN_DIR%\plugin.json' | ConvertFrom-Json).version" 2^>nul`) do (
         if not "%%V"=="" set "VER=%%V"
@@ -41,7 +41,7 @@ set "HOOK_EXE=%CACHE_BIN%\zragy-hook.exe"
 set "MCP_EXE=%CACHE_BIN%\zragy-mcp.exe"
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "$hook = '%HOOK_EXE%'; $mcp = '%MCP_EXE%'; " ^
-    "@{ zragy = @{ PreInvocation = @(@{ type = 'command'; command = $hook; timeout = 90 }) } } | ConvertTo-Json -Depth 6 | Set-Content -Path '%PLUGIN_DIR%\hooks.json' -Encoding UTF8; " ^
+    "@{ zragy = @{ PreInvocation = @(@{ type = 'command'; command = $hook; timeout = 180 }) } } | ConvertTo-Json -Depth 6 | Set-Content -Path '%PLUGIN_DIR%\hooks.json' -Encoding UTF8; " ^
     "@{ mcpServers = @{ zragy = @{ command = $mcp; args = @() } } } | ConvertTo-Json -Depth 6 | Set-Content -Path '%PLUGIN_DIR%\mcp_config.json' -Encoding UTF8"
 if errorlevel 1 (
     echo ERROR: Failed to update hooks.json / mcp_config.json 1>&2

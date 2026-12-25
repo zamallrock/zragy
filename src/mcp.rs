@@ -519,12 +519,29 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 } else {
                     "task-standalone"
                 });
+            let mut files: Vec<String> = Vec::new();
+            if let Some(arr) = args.get("files").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        let cleaned = crate::hook_logic::normalize_media_uri(s);
+                        if !cleaned.is_empty() {
+                            files.push(cleaned.to_string());
+                        }
+                    }
+                }
+            } else if let Some(s) = args.get("file").and_then(|v| v.as_str()) {
+                let cleaned = crate::hook_logic::normalize_media_uri(s);
+                if !cleaned.is_empty() {
+                    files.push(cleaned.to_string());
+                }
+            }
             let raw_message = match args
                 .get("prompt")
                 .or_else(|| args.get("message"))
                 .and_then(|v| v.as_str())
             {
                 Some(m) if !m.trim().is_empty() => m,
+                _ if !is_banana_tool && !files.is_empty() => crate::hook_logic::DEFAULT_MEDIA_PROMPT,
                 _ => {
                     return text_result(
                         if is_banana_tool {
@@ -605,21 +622,6 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                     "No Gemini Web accounts connected. Login via Settings > Application ZR > Gemini Web (Android) or `zragy account import-cookies`.",
                     true,
                 );
-            }
-
-            let mut files: Vec<String> = Vec::new();
-            if let Some(arr) = args.get("files").and_then(|v| v.as_array()) {
-                for item in arr {
-                    if let Some(s) = item.as_str() {
-                        if !s.trim().is_empty() {
-                            files.push(s.trim().to_string());
-                        }
-                    }
-                }
-            } else if let Some(s) = args.get("file").and_then(|v| v.as_str()) {
-                if !s.trim().is_empty() {
-                    files.push(s.trim().to_string());
-                }
             }
 
             let mut last_err = String::from("no ready account available");

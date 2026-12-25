@@ -950,10 +950,13 @@ fn send_chat_once(
         url_encode(&f_req),
         url_encode(&meta.csrf_token)
     );
-    let stall_secs = if !uploaded.is_empty() || feature_mode.is_some() {
-        Some(60)
+    let has_video = uploaded.iter().any(|u| is_video_ext(&u.filename));
+    let (timeout_secs, stall_secs) = if has_video {
+        (160, Some(120))
+    } else if !uploaded.is_empty() || feature_mode.is_some() {
+        (120, Some(75))
     } else {
-        Some(45)
+        (120, Some(45))
     };
     let (_code, resp) = curl_request(
         &url,
@@ -961,7 +964,7 @@ fn send_chat_once(
         Some(&body),
         Some("application/x-www-form-urlencoded;charset=UTF-8"),
         &extra_headers,
-        120,
+        timeout_secs,
         stall_secs,
         true,
     )?;

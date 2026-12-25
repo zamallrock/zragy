@@ -1092,7 +1092,7 @@ fn test_package_version_matches_plugin_json() {
         .and_then(|v| v.as_str())
         .expect("plugin.json version");
     assert_eq!(env!("CARGO_PKG_VERSION"), plugin_ver);
-    assert_eq!(plugin_ver, "1.3.1-zr");
+    assert_eq!(plugin_ver, "1.3.2-zr");
 }
 
 #[test]
@@ -1646,4 +1646,216 @@ fn test_normalize_media_uri_handles_unix_and_windows() {
         "/tmp/a.png"
     );
     assert_eq!(normalize_media_uri("  /tmp/a.png  "), "/tmp/a.png");
+}
+
+#[test]
+fn test_extract_input_media_combines_hook_payload_and_transcript() {
+    use zragy::hook_logic::extract_input_media;
+    let dir = temp_dir("input-media-combine");
+    let img1 = dir.join("hook_str.jpg");
+    let img2 = dir.join("hook_obj.png");
+    let img3 = dir.join("transcript_only.webp");
+    fs::write(&img1, b"1").expect("write img1");
+    fs::write(&img2, b"2").expect("write img2");
+    fs::write(&img3, b"3").expect("write img3");
+    let transcript = dir.join("transcript.jsonl");
+    let img2_uri_json =
+        zragy::json::JsonValue::String(format!("file://{}", img2.to_string_lossy()))
+            .to_json_string();
+    let img3_uri_json =
+        zragy::json::JsonValue::String(format!("file://{}", img3.to_string_lossy()))
+            .to_json_string();
+    let img1_json =
+        zragy::json::JsonValue::String(img1.to_string_lossy().to_string()).to_json_string();
+    let tlines = format!(
+        "{{\"step_index\":1,\"type\":\"USER_INPUT\",\"content\":\"\",\"media\":[{{\"uri\":{}}},{{\"uri\":{}}}]}}\n",
+        img2_uri_json, img3_uri_json
+    );
+    fs::write(&transcript, &tlines).expect("write transcript");
+
+    let hook_json = format!(
+        "{{\"attachments\":[{},{{\"uri\":\"/nonexistent/nope.png\"}}],\"media\":[{{\"path\":{}}}]}}",
+        img1_json, img2_uri_json
+    );
+    let input = parse_json(&hook_json).expect("parse hook");
+    let found = extract_input_media(&input, &transcript.to_string_lossy());
+    assert_eq!(
+        found,
+        vec![
+            img1.to_string_lossy().to_string(),
+            img2.to_string_lossy().to_string(),
+            img3.to_string_lossy().to_string(),
+        ]
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_hook_image_only_without_text_does_not_bail_out() {
+    let dir = temp_dir("image-only-hook");
+    let img = dir.join("shot.jpg");
+    fs::write(&img, b"fake-jpeg").expect("write img");
+    let mut state = load_relay(&dir, "imgonly1", "neon");
+    state.relay_enabled = true;
+    save_relay(&dir, &state).expect("save relay");
+
+    let img_json =
+        zragy::json::JsonValue::String(img.to_string_lossy().to_string()).to_json_string();
+    let payload = format!(
+        "{{\"conversationId\":\"imgonly1\",\"invocationNum\":0,\"lastUserInput\":\"\",\"attachments\":[{}]}}",
+        img_json
+    );
+    let out = handle_pre_invocation(&dir, &payload);
+    assert_ne!(out, "{}", "image-only turn must not be ignored");
+    assert!(out.contains("ZRagy relay ON"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_mcp_relay_chat_allows_empty_message_when_files_present() {
+    let dir = temp_dir("mcp-empty-msg-files");
+    let img = dir.join("pic.png");
+    fs::write(&img, b"fake-png").expect("write img");
+    let img_json =
+        zragy::json::JsonValue::String(img.to_string_lossy().to_string()).to_json_string();
+
+    let no_files_req = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"zragy_relay_chat","arguments":{"session_key":"s1","message":""}}}"#;
+    let no_files_resp = handle_rpc_line(&dir, no_files_req).expect("no_files rpc");
+    assert!(no_files_resp.contains("message is required"));
+
+    let with_files_req = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"zragy_relay_chat\",\"arguments\":{{\"session_key\":\"s1\",\"message\":\"\",\"files\":[{}]}}}}}}",
+        img_json
+    );
+    let with_files_resp = handle_rpc_line(&dir, &with_files_req).expect("with_files rpc");
+    assert!(
+        !with_files_resp.contains("message is required"),
+        "expected empty message with files to pass validation, got: {}",
+        with_files_resp
+    );
+    assert!(with_files_resp.contains("No Gemini Web accounts connected"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_hook_logout_active_switches_backup_and_all() {
+    use zragy::desktop_login::profile_dir_for_email;
+    let dir = temp_dir("hook-logout");
+    let acc1 = Account {
+        id: account_id_from_email("alpha@example.com"),
+        email: "alpha@example.com".to_string(),
+        cookie: "__Secure-1PSID=dummy_alpha_value_1234567890".to_string(),
+        available_models: vec![],
+        active_mode_id: String::new(),
+        cooldown_until_ms: 0,
+        requests_today: 0,
+        chars_sent_today: 0,
+        chars_recv_today: 0,
+        day_key: current_day_key(),
+        last_cookie_refresh_ms: 0,
+        agent_supported: false,
+        graphql_xsrf: String::new(),
+        locale: "en".to_string(),
+    };
+    let acc2 = Account {
+        id: account_id_from_email("beta@example.com"),
+        email: "beta@example.com".to_string(),
+        cookie: "__Secure-1PSID=dummy_beta_value_1234567890".to_string(),
+        available_models: vec![],
+        active_mode_id: String::new(),
+        cooldown_until_ms: 0,
+        requests_today: 0,
+        chars_sent_today: 0,
+        chars_recv_today: 0,
+        day_key: current_day_key(),
+        last_cookie_refresh_ms: 0,
+        agent_supported: false,
+        graphql_xsrf: String::new(),
+        locale: "en".to_string(),
+    };
+    save_account(&dir, &acc1).unwrap();
+    save_account(&dir, &acc2).unwrap();
+    save_config(
+        &dir,
+        &Config {
+            default_model: "auto-best".to_string(),
+            default_relay: false,
+            active_account_id: acc1.id.clone(),
+        },
+    )
+    .unwrap();
+    let prof1 = profile_dir_for_email(&dir, &acc1.email);
+    let prof2 = profile_dir_for_email(&dir, &acc2.email);
+    fs::create_dir_all(&prof1).unwrap();
+    fs::create_dir_all(&prof2).unwrap();
+
+    // 1. Logout active account -> removes acc1 + prof1, promotes acc2
+    let out1 = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"lo1","invocationNum":0,"lastUserInput":"/zragy-logout"}"#,
+    );
+    let parsed1 = parse_json(&out1).expect("parse logout1");
+    assert_eq!(
+        parsed1.get("terminationBehavior").and_then(|v| v.as_str()),
+        Some("terminate")
+    );
+    assert!(out1.contains("alpha@example.com"));
+    assert!(out1.contains("beta@example.com"));
+    assert!(!prof1.exists());
+    assert!(prof2.exists());
+    assert_eq!(load_config(&dir).active_account_id, acc2.id);
+    assert_eq!(load_accounts(&dir).len(), 1);
+
+    // 2. Logout all -> clears remaining accounts & profiles dir
+    let out2 = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"lo1","invocationNum":0,"lastUserInput":"/zragy-logout all"}"#,
+    );
+    let parsed2 = parse_json(&out2).expect("parse logout all");
+    assert_eq!(
+        parsed2.get("terminationBehavior").and_then(|v| v.as_str()),
+        Some("terminate")
+    );
+    assert!(load_accounts(&dir).is_empty());
+    assert!(!dir.join("profiles").exists());
+    assert!(load_config(&dir).active_account_id.is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_guess_mime_type_and_is_video_ext_cover_all_formats() {
+    use zragy::gemini_client::{guess_mime_type, is_video_ext};
+    assert_eq!(
+        guess_mime_type("doc.docx"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    assert_eq!(
+        guess_mime_type("sheet.xlsx"),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    assert_eq!(
+        guess_mime_type("slides.pptx"),
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    );
+    assert_eq!(guess_mime_type("paper.pdf"), "application/pdf");
+    assert_eq!(guess_mime_type("clip.mp3"), "audio/mpeg");
+    assert_eq!(guess_mime_type("voice.m4a"), "audio/mp4");
+    assert_eq!(guess_mime_type("note.ogg"), "audio/ogg");
+    assert_eq!(guess_mime_type("raw.wav"), "audio/wav");
+    assert_eq!(guess_mime_type("vid.mp4"), "video/mp4");
+    assert_eq!(guess_mime_type("vid.mov"), "video/quicktime");
+    assert_eq!(guess_mime_type("vid.mkv"), "video/x-matroska");
+    assert_eq!(guess_mime_type("vid.webm"), "video/webm");
+    assert_eq!(guess_mime_type("app.py"), "text/x-python");
+    assert_eq!(guess_mime_type("main.rs"), "text/rust");
+    assert_eq!(guess_mime_type("Cargo.toml"), "text/plain");
+    assert_eq!(guess_mime_type("a.png"), "image/png");
+    assert_eq!(guess_mime_type("b.jpg"), "image/jpeg");
+    assert!(is_video_ext("a.mp4"));
+    assert!(is_video_ext("b.MOV"));
+    assert!(is_video_ext("c.mkv"));
+    assert!(is_video_ext("d.webm"));
+    assert!(!is_video_ext("a.png"));
+    assert!(!is_video_ext("a.mp3"));
+    assert!(!is_video_ext("a.pdf"));
 }
