@@ -644,10 +644,42 @@ fn close_browser_cdp(port: u16) {
     }
 }
 
+pub fn profile_dir_for_email(base: &Path, email_or_id: &str) -> PathBuf {
+    let raw = email_or_id.trim().to_ascii_lowercase();
+    let mut slug = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '@' || ch == '.' || ch == '_' || ch == '-' {
+            slug.push(ch);
+        } else {
+            slug.push('_');
+        }
+    }
+    let slug = slug.trim_matches('.');
+    let final_slug = if slug.is_empty() { "default" } else { slug };
+    base.join("profiles").join(final_slug)
+}
+
+fn persist_profile_dir(base: &Path, staging_dir: &Path, email_or_id: &str) {
+    let target = profile_dir_for_email(base, email_or_id);
+    if target == staging_dir || !staging_dir.exists() {
+        return;
+    }
+    if let Some(parent) = target.parent() {
+        if ensure_dir_0700(parent).is_err() {
+            return;
+        }
+    }
+    if target.exists() {
+        let _ = fs::remove_dir_all(&target);
+    }
+    let _ = fs::rename(staging_dir, &target);
+}
+
 struct BrowserGuard {
     child: Option<Child>,
     profile_dir: PathBuf,
     cdp_port: u16,
+    remove_profile: bool,
 }
 
 impl Drop for BrowserGuard {
@@ -668,7 +700,9 @@ impl Drop for BrowserGuard {
                 }
             }
         }
-        let _ = fs::remove_dir_all(&self.profile_dir);
+        if self.remove_profile {
+            let _ = fs::remove_dir_all(&self.profile_dir);
+        }
     }
 }
 
@@ -750,7 +784,9 @@ pub fn desktop_browser_login(base: &Path, timeout_secs: u64) -> Result<LoginOutc
         .port();
     drop(listener);
 
-    let profile_dir = base.join(format!("login-profile-{}", now_ms()));
+    let profiles_root = base.join("profiles");
+    ensure_dir_0700(&profiles_root)?;
+    let profile_dir = profiles_root.join(format!(".login-{}", now_ms()));
     ensure_dir_0700(&profile_dir)?;
 
     let child = Command::new(&browser)
@@ -769,8 +805,9 @@ pub fn desktop_browser_login(base: &Path, timeout_secs: u64) -> Result<LoginOutc
 
     let mut guard = BrowserGuard {
         child: Some(child),
-        profile_dir,
+        profile_dir: profile_dir.clone(),
         cdp_port: port,
+        remove_profile: true,
     };
 
     let wait_secs = timeout_secs.clamp(15, 600);
@@ -789,8 +826,18 @@ pub fn desktop_browser_login(base: &Path, timeout_secs: u64) -> Result<LoginOutc
             if let Ok((_cookie, true)) = fetch_google_cookies_via_cdp(port) {
                 thread::sleep(Duration::from_secs(1));
                 if let Ok((cookie, true)) = fetch_google_cookies_via_cdp(port) {
+                    guard.remove_profile = false;
                     drop(guard);
-                    return finalize_login(base, cookie, None, "desktop_cdp");
+                    match finalize_login(base, cookie, None, "desktop_cdp") {
+                        Ok(outcome) => {
+                            persist_profile_dir(base, &profile_dir, &outcome.email);
+                            return Ok(outcome);
+                        }
+                        Err(e) => {
+                            let _ = fs::remove_dir_all(&profile_dir);
+                            return Err(e);
+                        }
+                    }
                 }
             }
         }
@@ -799,6 +846,82 @@ pub fn desktop_browser_login(base: &Path, timeout_secs: u64) -> Result<LoginOutc
 
     Err(format!(
         "timed out after {}s waiting for Gemini Web login",
+        wait_secs
+    ))
+}
+
+pub fn refresh_cookies_headless(
+    base: &Path,
+    email_or_id: &str,
+    timeout_secs: u64,
+) -> Result<String, String> {
+    if is_android_without_display() {
+        return Err("headless desktop cookie refresh is not available on Android".to_string());
+    }
+    let profile_dir = profile_dir_for_email(base, email_or_id);
+    if !profile_dir.is_dir() {
+        return Err(format!(
+            "no persistent browser profile found for {}",
+            email_or_id
+        ));
+    }
+    let browser = find_chromium_browser().ok_or_else(|| {
+        "No Chromium-based browser found for headless cookie refresh".to_string()
+    })?;
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("failed to allocate local CDP port: {}", e))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("failed to read local CDP port: {}", e))?
+        .port();
+    drop(listener);
+
+    let child = Command::new(&browser)
+        .arg("--headless=new")
+        .arg(format!("--user-data-dir={}", profile_dir.display()))
+        .arg(format!("--remote-debugging-port={}", port))
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg("--disable-default-apps")
+        .arg("--disable-gpu")
+        .arg("https://gemini.google.com/app")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("failed to launch headless {}: {}", browser.display(), e))?;
+
+    let mut guard = BrowserGuard {
+        child: Some(child),
+        profile_dir,
+        cdp_port: port,
+        remove_profile: false,
+    };
+
+    let wait_secs = timeout_secs.clamp(10, 60);
+    let deadline = Instant::now() + Duration::from_secs(wait_secs);
+
+    while Instant::now() < deadline {
+        if let Some(c) = guard.child.as_mut() {
+            if let Ok(Some(status)) = c.try_wait() {
+                return Err(format!(
+                    "headless browser exited before cookies could be refreshed ({})",
+                    status
+                ));
+            }
+        }
+        if is_gemini_app_loaded(port) {
+            if let Ok((cookie, true)) = fetch_google_cookies_via_cdp(port) {
+                drop(guard);
+                return Ok(cookie);
+            }
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+
+    Err(format!(
+        "timed out after {}s refreshing cookies headlessly",
         wait_secs
     ))
 }
