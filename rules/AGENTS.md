@@ -1,7 +1,8 @@
 # ZRagy Plugin Rules
 
 - Always use `ServerName: "zragy_zragy"` (never `"zragy"`) when invoking ZRagy tools via `call_mcp_tool`.
-- When `zragy-hook` indicates ZRagy mode is active, the host model MUST NOT answer normal chat, Q&A, research, design, or code review directly (unless local workspace file edits or shell commands are required). Delegate ALL normal Gemini Web features to a lightweight `flash_lite` subagent:
+- Normal text chat runs directly inside `zragy-hook` (0 Antigravity tokens, 1-to-1 binding preserved) when a ready Gemini Web account is connected (`ZRAGY_HOOK_DIRECT=0` disables direct mode). Explicit local requests (`@local`, file paths, `git`, `cargo`) pass straight through to Antigravity immediately, and casual local action requests can trigger AI Auto-Handoff (`[[ZRAGY_HANDOFF_LOCAL]]`) so Antigravity executes the same turn while keeping relay ON.
+- When `zragy-hook` delegates to the host model (Nano Banana 3, Google Veo, file/Vision attachments, or direct-mode fallback), the host model MUST NOT answer directly. Delegate to a lightweight `flash_lite` subagent:
   - Image/logo generation or editing: call `zragy_generate_image` (locked Nano Banana 3) with `prompt`, `session_key`, optional `aspect_ratio`, and optional `files: [...]`.
   - Video generation: call `zragy_generate_video` (locked Google Veo) with `prompt`, `session_key`, and optional `files: [...]`.
   - Chat, Vision/file/PDF analysis, web search, research, design, or code review: call `zragy_relay_chat` with `session_key`, `message`, `model`, and optional `files: [...]` for any attached local image/file paths.

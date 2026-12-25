@@ -115,12 +115,12 @@ fn test_pre_invocation_debouncing_and_commands() {
     assert!(st_on.relay_enabled);
     assert_eq!(st_on.model, "neon");
 
-    // local-exec intent while ON warns user
+    // local-exec intent while ON passes through seamlessly to local Antigravity
     let out_warn = handle_pre_invocation(
         &dir,
         r#"{"conversationId":"conv1","invocationNum":0,"lastUserInput":"edit file main.rs lalu build apk"}"#,
     );
-    assert!(out_warn.contains("/zragy-off"));
+    assert_eq!(out_warn, "{}");
 
     // /zragy-off turns relay OFF with terminate (0 local tokens)
     let out_off = handle_pre_invocation(
@@ -1092,7 +1092,7 @@ fn test_package_version_matches_plugin_json() {
         .and_then(|v| v.as_str())
         .expect("plugin.json version");
     assert_eq!(env!("CARGO_PKG_VERSION"), plugin_ver);
-    assert_eq!(plugin_ver, "1.2.1-zr");
+    assert_eq!(plugin_ver, "1.3.0-zr");
 }
 
 #[test]
@@ -1212,5 +1212,412 @@ fn test_hook_strict_delegation_text() {
     );
     assert!(status_out.contains("Agent (/agent):"));
     assert!(status_out.contains("Last transport:"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_profile_dir_for_email_sanitization() {
+    let base = temp_dir("profile-dir");
+    let normal = zragy::desktop_login::profile_dir_for_email(&base, "User@Example.COM");
+    assert_eq!(normal, base.join("profiles").join("user@example.com"));
+
+    let traversal = zragy::desktop_login::profile_dir_for_email(&base, "../../etc/passwd");
+    let parent = traversal.parent().expect("parent");
+    assert_eq!(parent, base.join("profiles"));
+    let name = traversal.file_name().unwrap().to_string_lossy();
+    assert!(!name.contains('/') && !name.contains(".."));
+
+    let dots = zragy::desktop_login::profile_dir_for_email(&base, "...");
+    assert_eq!(dots, base.join("profiles").join("default"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_refresh_cookies_headless_missing_profile() {
+    let base = temp_dir("refresh-missing");
+    let res = zragy::desktop_login::refresh_cookies_headless(&base, "nobody@example.com", 10);
+    assert!(res.is_err());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_looks_like_local_exec_accuracy() {
+    use zragy::hook_logic::looks_like_local_exec;
+    assert!(looks_like_local_exec("@local rapihin ini"));
+    assert!(looks_like_local_exec(r"buka D:\Projects\demo"));
+    assert!(looks_like_local_exec(r"cek C:\Users\dev\app\main.rs"));
+    assert!(looks_like_local_exec(r"lihat .\src\hook_logic"));
+    assert!(looks_like_local_exec(r"cek tests\core_tests"));
+    assert!(looks_like_local_exec("cek src/mcp.rs"));
+    assert!(looks_like_local_exec("@[plugin:craft-anything] cek dulu"));
+    assert!(looks_like_local_exec("git status"));
+    assert!(looks_like_local_exec("cargo test"));
+
+    assert!(!looks_like_local_exec("edit file foo"));
+    assert!(!looks_like_local_exec("gimana cara pakai drive c: di windows"));
+    assert!(!looks_like_local_exec("gimana cara git push yang benar"));
+    assert!(!looks_like_local_exec("how to use cargo"));
+    assert!(!looks_like_local_exec("git pushの使い方を教えて"));
+    assert!(!looks_like_local_exec("jelaskan keunggulan rust"));
+}
+
+#[test]
+fn test_parse_handoff_marker_strict_and_formatted() {
+    use zragy::hook_logic::parse_handoff_marker;
+    assert_eq!(
+        parse_handoff_marker("[[ZRAGY_HANDOFF_LOCAL]]\nAdd diagram to README.md"),
+        Some("Add diagram to README.md".to_string())
+    );
+    assert_eq!(
+        parse_handoff_marker("`[[ZRAGY_HANDOFF_LOCAL]]`\nEdit file lokal"),
+        Some("Edit file lokal".to_string())
+    );
+    assert_eq!(
+        parse_handoff_marker("**[[ZRAGY_HANDOFF_LOCAL]]**\nRun build"),
+        Some("Run build".to_string())
+    );
+    assert_eq!(
+        parse_handoff_marker("[[ZRAGY_HANDOFF_LOCAL]]"),
+        Some(String::new())
+    );
+    assert_eq!(
+        parse_handoff_marker("Penanda [[ZRAGY_HANDOFF_LOCAL]] hanya disebut di tengah kalimat."),
+        None
+    );
+}
+
+#[test]
+fn test_has_input_attachments() {
+    use zragy::hook_logic::has_input_attachments;
+    let with_att = parse_json(r#"{"attachments":["a.png"]}"#).unwrap();
+    let with_files = parse_json(r#"{"files":["b.pdf"]}"#).unwrap();
+    let empty = parse_json(r#"{"attachments":[]}"#).unwrap();
+
+    assert!(has_input_attachments(&with_att, "halo"));
+    assert!(has_input_attachments(&with_files, "halo"));
+    assert!(has_input_attachments(&empty, "lihat [Attachment: image.jpg]"));
+    assert!(!has_input_attachments(&empty, "jelaskan rust"));
+}
+
+#[test]
+fn test_hook_auto_local_passthrough_preserves_relay() {
+    use zragy::storage::{load_relay, save_relay};
+    let dir = temp_dir("auto-local");
+    let mut state = load_relay(&dir, "al1", "neon");
+    state.relay_enabled = true;
+    state.gemini_conversation_id = "c_123".to_string();
+    state.dirty_since_off = false;
+    save_relay(&dir, &state).unwrap();
+
+    let out = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"al1","invocationNum":0,"lastUserInput":"cek src/hook_logic.rs"}"#,
+    );
+    assert_eq!(out, "{}");
+    let after = load_relay(&dir, "al1", "neon");
+    assert!(after.relay_enabled);
+    assert!(after.dirty_since_off);
+    assert_eq!(after.gemini_conversation_id, "c_123");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_hook_slash_toggle_zero_token_when_account_ready() {
+    use zragy::storage::{current_day_key, save_account, save_config, Account, Config};
+    let dir = temp_dir("slash-zero-tok");
+    let acc = Account {
+        id: "acc_test".to_string(),
+        email: "test@example.com".to_string(),
+        cookie: "__Secure-1PSID=dummy_cookie_value_1234567890".to_string(),
+        available_models: vec![],
+        active_mode_id: String::new(),
+        cooldown_until_ms: 0,
+        requests_today: 0,
+        chars_sent_today: 0,
+        chars_recv_today: 0,
+        day_key: current_day_key(),
+        last_cookie_refresh_ms: 0,
+        agent_supported: true,
+        graphql_xsrf: String::new(),
+        locale: "en".to_string(),
+    };
+    save_account(&dir, &acc).unwrap();
+    let cfg = Config {
+        active_account_id: "acc_test".to_string(),
+        default_model: "neon".to_string(),
+        default_relay: false,
+    };
+    save_config(&dir, &cfg).unwrap();
+
+    let out = handle_pre_invocation(
+        &dir,
+        r#"{"conversationId":"zt1","invocationNum":0,"lastUserInput":"/zragy-neon"}"#,
+    );
+    let parsed = parse_json(&out).expect("parse hook");
+    assert_eq!(
+        parsed.get("terminationBehavior").and_then(|v| v.as_str()),
+        Some("terminate")
+    );
+    assert!(out.contains("direct 0-token"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_extract_transcript_context_filters_and_dedups() {
+    use zragy::hook_logic::extract_transcript_context;
+    let dir = temp_dir("transcript-ctx");
+    let tpath = dir.join("transcript.jsonl");
+    let lines = [
+        r#"{"type":"USER_INPUT","content":"<USER_REQUEST>\nkode proyek UNGU-99\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>"}"#,
+        r#"{"type":"PLANNER_RESPONSE","thinking":"hmm","tool_calls":[{"name":"run_command"}]}"#,
+        r#"{"type":"GENERIC","content":"command output noise"}"#,
+        r#"{"type":"PLANNER_RESPONSE","content":"Dicatat, kode proyek adalah UNGU-99."}"#,
+        r#"{"type":"USER_INPUT","content":"<USER_REQUEST>\n/zragy-off\n</USER_REQUEST>"}"#,
+        r#"{"type":"SYSTEM_MESSAGE","content":"ignored system"}"#,
+        r#"{"type":"USER_INPUT","content":"<USER_REQUEST>\n/compact\n</USER_REQUEST>"}"#,
+        r#"{"type":"USER_INPUT","content":"<USER_REQUEST>\n/zragy-neon sebutkan kode tadi\n</USER_REQUEST>"}"#,
+    ];
+    fs::write(&tpath, lines.join("\n")).expect("write transcript");
+
+    let ctx = extract_transcript_context(
+        tpath.to_str().unwrap(),
+        "sebutkan kode tadi",
+        8,
+        3500,
+    );
+    assert!(ctx.contains("[Recent Antigravity local conversation context"));
+    assert!(ctx.contains("User: kode proyek UNGU-99"));
+    assert!(ctx.contains("Assistant: Dicatat, kode proyek adalah UNGU-99."));
+    assert!(!ctx.contains("/zragy-off"));
+    assert!(!ctx.contains("/compact"));
+    assert!(!ctx.contains("command output noise"));
+    assert!(!ctx.contains("ignored system"));
+    assert!(!ctx.contains("User: sebutkan kode tadi"));
+    let u_pos = ctx.find("User: kode proyek UNGU-99").unwrap();
+    let a_pos = ctx.find("Assistant: Dicatat, kode proyek adalah UNGU-99.").unwrap();
+    assert!(u_pos < a_pos);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_extract_transcript_context_utf8_and_max_chars() {
+    use zragy::hook_logic::extract_transcript_context;
+    let dir = temp_dir("transcript-utf8");
+    let tpath = dir.join("transcript.jsonl");
+    let old_msg = "lama ".repeat(80);
+    let new_msg = "baru 🚀 日本語 ".repeat(20);
+    let lines = [
+        format!(r#"{{"type":"USER_INPUT","content":"<USER_REQUEST>\n{}\n</USER_REQUEST>"}}"#, old_msg.trim()),
+        format!(r#"{{"type":"PLANNER_RESPONSE","content":"{}"}}"#, new_msg.trim()),
+    ];
+    fs::write(&tpath, lines.join("\n")).expect("write transcript");
+
+    let ctx = extract_transcript_context(
+        tpath.to_str().unwrap(),
+        "pertanyaan berikutnya",
+        8,
+        240,
+    );
+    assert!(ctx.contains("Assistant: baru 🚀 日本語"));
+    assert!(!ctx.contains("User: lama"));
+    assert!(ctx.chars().count() <= 260);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_extract_transcript_context_watermark_and_head_tail() {
+    use zragy::hook_logic::extract_transcript_context_since;
+    let dir = temp_dir("transcript-watermark");
+    let tpath = dir.join("transcript.jsonl");
+    let filler = "detail teknis panjang ".repeat(120); // ~2640 chars
+    let long_reply = format!("Pembukaan analisis. {} Kode baru: AMBER-202.", filler);
+    let lines = [
+        r#"{"step_index":10,"type":"USER_INPUT","content":"<USER_REQUEST>\nLama sekali\n</USER_REQUEST>"}"#.to_string(),
+        r#"{"step_index":11,"type":"PLANNER_RESPONSE","content":"Kode lama: UNGU-99"}"#.to_string(),
+        r#"{"step_index":20,"type":"USER_INPUT","content":"<USER_REQUEST>\nMinta kode baru\n</USER_REQUEST>"}"#.to_string(),
+        format!(
+            r#"{{"step_index":21,"type":"PLANNER_RESPONSE","content":"{}"}}"#,
+            long_reply
+        ),
+    ];
+    fs::write(&tpath, lines.join("\n")).expect("write transcript");
+
+    let (ctx, seen_step) = extract_transcript_context_since(
+        tpath.to_str().unwrap(),
+        "kode apa dari lokal",
+        11,
+        8,
+        5000,
+    );
+    assert_eq!(seen_step, 21);
+    assert!(!ctx.contains("UNGU-99"));
+    assert!(ctx.contains("Pembukaan analisis."));
+    assert!(ctx.contains("...[truncated]..."));
+    assert!(ctx.contains("AMBER-202"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_zragy_reset_advances_watermark_for_isolation() {
+    use zragy::storage::{load_relay, save_relay};
+    let dir = temp_dir("reset-watermark");
+    let tpath = dir.join("transcript.jsonl");
+    fs::write(
+        &tpath,
+        concat!(
+            r#"{"step_index":49,"type":"PLANNER_RESPONSE","content":"Kode rahasia: KOBALT-731"}"#,
+            "\n",
+            r#"{"step_index":50,"type":"USER_INPUT","content":"<USER_REQUEST>\n/zragy-reset\n</USER_REQUEST>"}"#,
+        ),
+    )
+    .expect("write transcript");
+
+    let mut state = load_relay(&dir, "rw1", "neon");
+    state.gemini_conversation_id = "c_old".to_string();
+    state.last_synced_step_index = 12;
+    save_relay(&dir, &state).unwrap();
+
+    let payload = format!(
+        r#"{{"conversationId":"rw1","invocationNum":0,"lastUserInput":"/zragy-reset","transcriptPath":"{}"}}"#,
+        tpath.to_str().unwrap().replace('\\', "\\\\")
+    );
+    let _ = handle_pre_invocation(&dir, &payload);
+    let after = load_relay(&dir, "rw1", "neon");
+    assert_eq!(after.gemini_conversation_id, "");
+    assert_eq!(after.last_synced_step_index, 50);
+    assert!(after.prior_synced);
+    assert!(!after.dirty_since_off);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_extract_transcript_context_resets_when_step_index_shrinks() {
+    use zragy::hook_logic::extract_transcript_context_since;
+    let dir = temp_dir("transcript-shrink");
+    let tpath = dir.join("transcript.jsonl");
+    let lines = [
+        r#"{"step_index":5,"type":"USER_INPUT","content":"<USER_REQUEST>\nSesi baru\n</USER_REQUEST>"}"#,
+        r#"{"step_index":6,"type":"PLANNER_RESPONSE","content":"Token baru: SHRINK-OK"}"#,
+    ];
+    fs::write(&tpath, lines.join("\n")).expect("write transcript");
+
+    let (ctx, seen_step) =
+        extract_transcript_context_since(tpath.to_str().unwrap(), "cek lanjut", 500, 8, 5000);
+    assert_eq!(seen_step, 6);
+    assert!(ctx.contains("SHRINK-OK"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_extract_transcript_context_over_128kb_utf8_boundary() {
+    use zragy::hook_logic::extract_transcript_context_since;
+    let dir = temp_dir("transcript-160kb");
+    let tpath = dir.join("transcript.jsonl");
+    let mut content = String::new();
+    let chunk = "日本語 café 🚀 data multibyte panjang ";
+    let filler = chunk.repeat(40);
+    for i in 1..=120u64 {
+        content.push_str(&format!(
+            r#"{{"step_index":{},"type":"PLANNER_RESPONSE","content":"row-{} {}"}}"#,
+            i, i, filler
+        ));
+        content.push('\n');
+    }
+    content.push_str(
+        r#"{"step_index":121,"type":"PLANNER_RESPONSE","content":"Penanda akhir: TAIL-160KB-OK"}"#,
+    );
+    assert!(content.len() > 160_000, "len was {}", content.len());
+    fs::write(&tpath, &content).expect("write large transcript");
+
+    let (ctx, seen_step) =
+        extract_transcript_context_since(tpath.to_str().unwrap(), "cek akhir", 0, 8, 5000);
+    assert_eq!(seen_step, 121);
+    assert!(ctx.contains("TAIL-160KB-OK"));
+    assert!(!ctx.contains("row-1 "));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_extract_transcript_context_special_chars_quotes_backslash_backticks() {
+    use zragy::hook_logic::extract_transcript_context_since;
+    let dir = temp_dir("transcript-special");
+    let tpath = dir.join("transcript.jsonl");
+    let line = r#"{"step_index":10,"type":"PLANNER_RESPONSE","content":"Token: ZIRKON-909 \"quote\" \\slash\\ café 日本語\n```rust\nfn main() {}\n```"}"#;
+    fs::write(&tpath, line).expect("write special transcript");
+
+    let (ctx, seen_step) =
+        extract_transcript_context_since(tpath.to_str().unwrap(), "ulangi token", 0, 8, 5000);
+    assert_eq!(seen_step, 10);
+    assert!(ctx.contains("ZIRKON-909 \"quote\" \\slash\\ café 日本語"));
+    assert!(ctx.contains("```rust\nfn main() {}\n```"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_load_relay_legacy_json_without_watermark() {
+    use zragy::storage::load_relay;
+    let dir = temp_dir("legacy-relay");
+    let relays = dir.join("relays");
+    fs::create_dir_all(&relays).expect("mkdir relays");
+    let legacy = r#"{
+  "session_key": "legacy1",
+  "relay_enabled": true,
+  "model": "neon",
+  "effort": "auto",
+  "last_transport": "agent",
+  "account_email": "test@example.com",
+  "gemini_conversation_id": "c_legacy",
+  "parent_request_id": "r_1",
+  "parent_response_id": "rc_1",
+  "subagent_id": "",
+  "dirty_since_off": true,
+  "prior_synced": true,
+  "explicit_off": false
+}"#;
+    fs::write(relays.join("legacy1.json"), legacy).expect("write legacy relay");
+
+    let state = load_relay(&dir, "legacy1", "auto-best");
+    assert_eq!(state.last_synced_step_index, 0);
+    assert_eq!(state.gemini_conversation_id, "c_legacy");
+    assert!(state.relay_enabled);
+    assert!(state.dirty_since_off);
+    assert!(state.prior_synced);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_sync_dynamic_model_skills_if_changed_skips_isolated_base() {
+    use zragy::storage::sync_dynamic_model_skills_if_changed;
+    let dir = temp_dir("skip-sync-isolated");
+    assert_eq!(sync_dynamic_model_skills_if_changed(&dir), Ok(false));
+    assert_eq!(sync_dynamic_model_skills(&dir, None), Ok(0));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_extract_latest_user_media_reads_only_latest_turn() {
+    use zragy::hook_logic::extract_latest_user_media;
+    let dir = temp_dir("latest-media");
+    let img1 = dir.join("img1.jpg");
+    let img2 = dir.join("img2.png");
+    fs::write(&img1, b"fake-jpg").expect("write img1");
+    fs::write(&img2, b"fake-png").expect("write img2");
+    let transcript = dir.join("transcript.jsonl");
+    let lines = format!(
+        "{{\"step_index\":1,\"type\":\"USER_INPUT\",\"content\":\"first\",\"media\":[{{\"mime_type\":\"image/jpeg\",\"uri\":\"{}\"}}]}}\n\
+         {{\"step_index\":2,\"type\":\"USER_INPUT\",\"content\":\"second\",\"media\":[{{\"mime_type\":\"image/png\",\"uri\":\"file://{}\"}},{{\"uri\":\"/nonexistent/file.png\"}}]}}\n",
+        img1.to_string_lossy(),
+        img2.to_string_lossy()
+    );
+    fs::write(&transcript, &lines).expect("write transcript");
+    let found = extract_latest_user_media(&transcript.to_string_lossy());
+    assert_eq!(found, vec![img2.to_string_lossy().to_string()]);
+
+    let with_step3 = format!(
+        "{}{{\"step_index\":3,\"type\":\"USER_INPUT\",\"content\":\"text only\"}}\n",
+        lines
+    );
+    fs::write(&transcript, &with_step3).expect("update transcript");
+    assert!(extract_latest_user_media(&transcript.to_string_lossy()).is_empty());
     let _ = fs::remove_dir_all(&dir);
 }

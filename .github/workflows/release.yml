@@ -80,7 +80,7 @@ jobs:
                 {
                   "type": "command",
                   "command": "bin\\zragy-hook.exe",
-                  "timeout": 5
+                  "timeout": 90
                 }
               ]
             }

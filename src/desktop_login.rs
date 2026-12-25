@@ -297,7 +297,7 @@ pub fn http_get_local(port: u16, path: &str) -> Result<String, String> {
     String::from_utf8(decoded).map_err(|e| format!("CDP HTTP utf-8: {}", e))
 }
 
-fn base64_encode(input: &[u8]) -> String {
+pub(crate) fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
     for chunk in input.chunks(3) {
@@ -655,7 +655,15 @@ pub fn profile_dir_for_email(base: &Path, email_or_id: &str) -> PathBuf {
         }
     }
     let slug = slug.trim_matches('.');
-    let final_slug = if slug.is_empty() { "default" } else { slug };
+    let mut sanitized = slug.to_string();
+    while sanitized.contains("..") {
+        sanitized = sanitized.replace("..", "_");
+    }
+    let final_slug = if sanitized.is_empty() {
+        "default"
+    } else {
+        sanitized.as_str()
+    };
     base.join("profiles").join(final_slug)
 }
 

@@ -66,6 +66,7 @@ pub struct RelayState {
     pub dirty_since_off: bool,
     pub prior_synced: bool,
     pub explicit_off: bool,
+    pub last_synced_step_index: u64,
 }
 
 impl RelayState {
@@ -84,6 +85,7 @@ impl RelayState {
             dirty_since_off: false,
             prior_synced: false,
             explicit_off: false,
+            last_synced_step_index: 0,
         }
     }
 }
@@ -549,6 +551,10 @@ pub fn load_relay(base: &Path, session_key: &str, default_model: &str) -> RelayS
             .get("explicit_off")
             .and_then(|x| x.as_bool())
             .unwrap_or(false),
+        last_synced_step_index: v
+            .get("last_synced_step_index")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0),
     }
 }
 
@@ -576,6 +582,10 @@ pub fn save_relay(base: &Path, state: &RelayState) -> Result<(), String> {
         ("dirty_since_off", JsonValue::Bool(state.dirty_since_off)),
         ("prior_synced", JsonValue::Bool(state.prior_synced)),
         ("explicit_off", JsonValue::Bool(state.explicit_off)),
+        (
+            "last_synced_step_index",
+            JsonValue::Number(state.last_synced_step_index as f64),
+        ),
     ]);
     let path = relays_dir(base).join(format!("{}.json", sanitize_session_key(&state.session_key)));
     write_atomic_0600(&path, &v.to_json_pretty())
@@ -622,6 +632,7 @@ const CORE_STATIC_SKILLS: &[&str] = &[
     "zragy",
     "zragy-banana",
     "zragy-login",
+    "zragy-setup",
     "zragy-veo",
     "zragy-off",
     "zragy-reset",
@@ -633,6 +644,8 @@ const RESERVED_MODEL_SLUGS: &[&str] = &[
     "off",
     "status",
     "reset",
+    "login",
+    "setup",
     "banana",
     "nano-banana",
     "nanobanana",
@@ -734,10 +747,23 @@ fn skills_sig_path(base: &Path) -> PathBuf {
     base.join(".skills-sync-sig")
 }
 
+fn is_real_zragy_home(base: &Path) -> bool {
+    let real_home = zragy_home();
+    base == real_home.as_path()
+        || fs::canonicalize(base)
+            .ok()
+            .zip(fs::canonicalize(&real_home).ok())
+            .map(|(a, b)| a == b)
+            .unwrap_or(false)
+}
+
 pub fn sync_dynamic_model_skills(
     base: &Path,
     skills_dir_override: Option<&Path>,
 ) -> Result<usize, String> {
+    if skills_dir_override.is_none() && !is_real_zragy_home(base) {
+        return Ok(0);
+    }
     let skills_dir = match skills_dir_override.map(PathBuf::from).or_else(resolve_skills_dir) {
         Some(d) => d,
         None => return Ok(0),
@@ -824,6 +850,9 @@ pub fn sync_dynamic_model_skills(
 }
 
 pub fn sync_dynamic_model_skills_if_changed(base: &Path) -> Result<bool, String> {
+    if !is_real_zragy_home(base) {
+        return Ok(false);
+    }
     let skills_dir = match resolve_skills_dir() {
         Some(d) => d,
         None => return Ok(false),

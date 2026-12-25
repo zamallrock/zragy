@@ -1,10 +1,15 @@
 // Clean-room PreInvocation hook logic emitting strict PreInvocationHookResult protojson.
 
+use crate::gemini_client::{
+    ensure_fresh_account_cookie, pick_model, send_chat_auto, ClientError,
+};
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
-    load_accounts, load_config, load_relay, now_ms, pick_ready_account, relay_exists, save_relay,
-    sync_dynamic_model_skills_if_changed,
+    load_accounts, load_config, load_relay, mark_rate_limited_429, now_ms, pick_ready_account,
+    record_usage, relay_exists, save_relay, sync_dynamic_model_skills_if_changed, Config,
+    RelayState,
 };
+use std::env;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -31,21 +36,672 @@ fn hook_result(steps: Vec<JsonValue>, terminate: bool) -> String {
     obj(pairs).to_json_string()
 }
 
-fn looks_like_local_exec(prompt: &str) -> bool {
-    let lower = prompt.to_ascii_lowercase();
-    let triggers = [
-        "edit file",
-        "ubah file",
-        "build apk",
-        "compile",
-        "cargo ",
-        "git ",
-        "hapus file",
-        "jalankan ",
-        "perbaiki file",
-        "run test",
+fn has_file_extension(lower: &str, ext: &str) -> bool {
+    let mut start = 0;
+    while let Some(rel) = lower[start..].find(ext) {
+        let idx = start + rel;
+        let end = idx + ext.len();
+        let prev_ok = idx > 0
+            && (lower.as_bytes()[idx - 1].is_ascii_alphanumeric()
+                || matches!(lower.as_bytes()[idx - 1], b'_' | b'-'));
+        let next_ok = end == lower.len()
+            || matches!(
+                lower.as_bytes()[end],
+                b' ' | b'\t' | b'\n' | b'\r' | b')' | b']' | b',' | b':' | b'"' | b'\'' | b'`' | b'?'
+            );
+        if prev_ok && next_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+fn has_windows_drive_path(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    if bytes.len() < 3 {
+        return false;
+    }
+    for i in 0..=bytes.len() - 3 {
+        if bytes[i].is_ascii_alphabetic() && bytes[i + 1] == b':' && bytes[i + 2] == b'\\' {
+            let prev_ok = i == 0
+                || matches!(
+                    bytes[i - 1],
+                    b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'(' | b'[' | b'`'
+                );
+            if prev_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn looks_like_local_exec(prompt: &str) -> bool {
+    let lower = prompt.trim().to_ascii_lowercase();
+    if lower == "@local"
+        || lower.starts_with("@local ")
+        || lower.starts_with("@local\t")
+        || lower.starts_with("@local\n")
+    {
+        return true;
+    }
+    let path_markers = [
+        "@[",
+        "file://",
+        "src/",
+        "src\\",
+        "tests/",
+        "tests\\",
+        "./",
+        ".\\",
+        "~/",
+        "/storage/",
+        "/data/user/",
     ];
-    triggers.iter().any(|t| lower.contains(t))
+    if path_markers.iter().any(|m| lower.contains(m)) || has_windows_drive_path(&lower) {
+        return true;
+    }
+    let exts = [
+        ".rs", ".toml", ".json", ".md", ".sh", ".cmd", ".py", ".js", ".ts", ".java", ".kt",
+        ".yml", ".yaml", ".xml", ".apk", ".zip",
+    ];
+    if exts.iter().any(|e| has_file_extension(&lower, e)) {
+        return true;
+    }
+    (lower.starts_with("cargo ") || lower.starts_with("git ")) && lower.is_ascii()
+}
+
+const HANDOFF_MARKER: &str = "[[ZRAGY_HANDOFF_LOCAL]]";
+const HANDOFF_INSTRUCTION: &str = "[ZRagy routing: If the user is asking you to perform an actual local device/workspace/repo action (edit/create/delete/read local files, run terminal/build/test commands, git commit/push/release, or invoke local tools), start the very first line of your reply with exactly [[ZRAGY_HANDOFF_LOCAL]] followed by a brief actionable note or draft for the local agent. For normal chat, Q&A, explanations, or brainstorming, answer normally and NEVER include that marker.]";
+
+enum DirectRelayOutcome {
+    Reply(String),
+    HandoffLocal(String),
+}
+
+pub fn parse_handoff_marker(text: &str) -> Option<String> {
+    let mut offset = 0usize;
+    for l in text.split_inclusive('\n') {
+        let trimmed_line = l.trim();
+        if trimmed_line.is_empty() {
+            offset += l.len();
+            continue;
+        }
+        let stripped = trimmed_line.trim_matches(|c| c == '`' || c == '*');
+        if stripped == HANDOFF_MARKER {
+            let rest = &text[offset + l.len()..];
+            return Some(rest.trim().to_string());
+        }
+        if let Some(after_marker) = stripped.strip_prefix(HANDOFF_MARKER) {
+            let rest_after = after_marker.trim_start_matches(|c: char| {
+                c == '`' || c == '*' || c == ':' || c == '-' || c.is_whitespace()
+            });
+            let tail = &text[offset + l.len()..];
+            let mut combined = String::new();
+            if !rest_after.is_empty() {
+                combined.push_str(rest_after.trim());
+            }
+            if !tail.trim().is_empty() {
+                if !combined.is_empty() {
+                    combined.push('\n');
+                }
+                combined.push_str(tail.trim());
+            }
+            return Some(combined);
+        }
+        return None;
+    }
+    None
+}
+
+pub fn has_input_attachments(input: &JsonValue, prompt: &str) -> bool {
+    for key in ["attachments", "media", "files", "images"] {
+        if let Some(arr) = input.get(key).and_then(|v| v.as_array()) {
+            if !arr.is_empty() {
+                return true;
+            }
+        }
+    }
+    prompt.contains("[Attachment:") || prompt.contains("<media>")
+}
+
+fn direct_hook_enabled() -> bool {
+    match env::var("ZRAGY_HOOK_DIRECT") {
+        Ok(val) => {
+            let v = val.trim().to_ascii_lowercase();
+            !(v == "0" || v == "false" || v == "off")
+        }
+        Err(_) => true,
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut chars = s.chars();
+    let out: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}...", out)
+    } else {
+        out
+    }
+}
+
+fn truncate_head_tail(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let total = chars.len();
+    if total <= max_chars {
+        return s.to_string();
+    }
+    if max_chars <= 24 {
+        return truncate_chars(s, max_chars);
+    }
+    let sep = "\n...[truncated]...\n";
+    let sep_len = sep.chars().count();
+    let avail = max_chars.saturating_sub(sep_len);
+    let head_len = avail / 2;
+    let tail_len = avail - head_len;
+    let head: String = chars[..head_len].iter().collect();
+    let tail: String = chars[total - tail_len..].iter().collect();
+    format!("{}{}{}", head, sep, tail)
+}
+
+pub fn latest_transcript_step_index(transcript_path: &str) -> u64 {
+    let tpath = transcript_path.trim();
+    if tpath.is_empty() {
+        return 0;
+    }
+    let mut f = match File::open(tpath) {
+        Ok(file) => file,
+        Err(_) => return 0,
+    };
+    let len = match f.metadata() {
+        Ok(m) => m.len(),
+        Err(_) => return 0,
+    };
+    let start = len.saturating_sub(16_384);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return 0;
+    }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return 0;
+    }
+    let lossy = String::from_utf8_lossy(&buf);
+    let body = if start > 0 {
+        match lossy.find('\n') {
+            Some(pos) => &lossy[pos + 1..],
+            None => "",
+        }
+    } else {
+        &lossy
+    };
+    let mut max_step = 0u64;
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(val) = parse_json(trimmed) {
+            let step = val.get("step_index").and_then(|v| v.as_u64()).unwrap_or(0);
+            if step > max_step {
+                max_step = step;
+            }
+        }
+    }
+    max_step
+}
+
+fn extract_user_request_text(content: &str) -> String {
+    let start_tag = "<USER_REQUEST>";
+    let end_tag = "</USER_REQUEST>";
+    if let Some(s_idx) = content.find(start_tag) {
+        let after_start = &content[s_idx + start_tag.len()..];
+        if let Some(e_idx) = after_start.find(end_tag) {
+            return after_start[..e_idx].trim().to_string();
+        }
+    }
+    content.trim().to_string()
+}
+
+pub fn extract_transcript_context_since(
+    transcript_path: &str,
+    current_prompt: &str,
+    after_step_index: u64,
+    max_turns: usize,
+    max_chars: usize,
+) -> (String, u64) {
+    let tpath = transcript_path.trim();
+    if tpath.is_empty() || max_turns == 0 || max_chars == 0 {
+        return (String::new(), after_step_index);
+    }
+    let mut f = match File::open(tpath) {
+        Ok(file) => file,
+        Err(_) => return (String::new(), after_step_index),
+    };
+    let len = match f.metadata() {
+        Ok(m) => m.len(),
+        Err(_) => return (String::new(), after_step_index),
+    };
+    let start = len.saturating_sub(131_072);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return (String::new(), after_step_index);
+    }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return (String::new(), after_step_index);
+    }
+    let lossy = String::from_utf8_lossy(&buf);
+    let body = if start > 0 {
+        match lossy.find('\n') {
+            Some(pos) => &lossy[pos + 1..],
+            None => "",
+        }
+    } else {
+        &lossy
+    };
+
+    let mut max_in_file = 0u64;
+    let mut raw_entries: Vec<(u64, &'static str, String)> = Vec::new();
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let val = match parse_json(trimmed) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let step_idx = val.get("step_index").and_then(|v| v.as_u64()).unwrap_or(0);
+        if step_idx > max_in_file {
+            max_in_file = step_idx;
+        }
+        match val.get("type").and_then(|v| v.as_str()) {
+            Some("USER_INPUT") => {
+                let raw = val.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                let mut txt = extract_user_request_text(raw);
+                if txt.is_empty() {
+                    continue;
+                }
+                let lower = txt.to_ascii_lowercase();
+                if lower.starts_with("/compact")
+                    || lower.starts_with("/zragy-off")
+                    || lower.starts_with("/zragy-status")
+                    || lower.starts_with("/zragy-reset")
+                    || lower.starts_with("/zragy-login")
+                {
+                    continue;
+                }
+                if let Some((_, rest)) = parse_slash_command(&txt) {
+                    txt = rest.trim().to_string();
+                    if txt.is_empty() {
+                        continue;
+                    }
+                }
+                raw_entries.push((step_idx, "User", txt));
+            }
+            Some("PLANNER_RESPONSE") => {
+                let txt = val
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if txt.is_empty() {
+                    continue;
+                }
+                raw_entries.push((step_idx, "Assistant", txt.to_string()));
+            }
+            _ => {}
+        }
+    }
+
+    let effective_after =
+        if after_step_index > 0 && max_in_file > 0 && max_in_file < after_step_index {
+            0
+        } else {
+            after_step_index
+        };
+    let max_seen_step = if max_in_file > 0 {
+        max_in_file
+    } else {
+        after_step_index
+    };
+    let mut turns: Vec<(&'static str, String)> = raw_entries
+        .into_iter()
+        .filter(|(step_idx, _, _)| {
+            !(effective_after > 0 && *step_idx > 0 && *step_idx <= effective_after)
+        })
+        .map(|(_, role, txt)| (role, txt))
+        .collect();
+
+    let cur_trimmed = current_prompt.trim();
+    if let Some((role, last_txt)) = turns.last() {
+        if *role == "User" && last_txt.trim() == cur_trimmed {
+            turns.pop();
+        }
+    }
+
+    if turns.is_empty() {
+        return (String::new(), max_seen_step);
+    }
+
+    let keep_from = turns.len().saturating_sub(max_turns);
+    let recent = &turns[keep_from..];
+
+    let header = "[Recent Antigravity local conversation context - continue seamlessly:]";
+    let footer = "[End of local context]";
+    let overhead = header.chars().count() + footer.chars().count() + 4;
+    let budget = max_chars.saturating_sub(overhead);
+
+    let mut chosen: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for (idx, (role, raw_text)) in recent.iter().rev().enumerate() {
+        let per_msg_cap = if idx < 2 { 2000 } else { 600 };
+        let capped = truncate_head_tail(raw_text, per_msg_cap);
+        let line = format!("{}: {}", role, capped);
+        let line_len = line.chars().count() + 1;
+        if used + line_len <= budget {
+            used += line_len;
+            chosen.push(line);
+        } else if chosen.is_empty() && budget > role.len() + 6 {
+            let room = budget.saturating_sub(role.len() + 3);
+            chosen.push(format!("{}: {}", role, truncate_head_tail(raw_text, room)));
+            break;
+        } else {
+            break;
+        }
+    }
+
+    if chosen.is_empty() {
+        return (String::new(), max_seen_step);
+    }
+    chosen.reverse();
+    (
+        format!("{}\n{}\n{}", header, chosen.join("\n"), footer),
+        max_seen_step,
+    )
+}
+
+pub fn extract_transcript_context(
+    transcript_path: &str,
+    current_prompt: &str,
+    max_turns: usize,
+    max_chars: usize,
+) -> String {
+    extract_transcript_context_since(transcript_path, current_prompt, 0, max_turns, max_chars).0
+}
+
+pub fn extract_latest_user_media(transcript_path: &str) -> Vec<String> {
+    let tpath = transcript_path.trim();
+    if tpath.is_empty() {
+        return Vec::new();
+    }
+    let mut f = match std::fs::File::open(tpath) {
+        Ok(f) => f,
+        Err(_) => return Vec::new(),
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let max_bytes: u64 = 32 * 1024;
+    let start = len.saturating_sub(max_bytes);
+    if start > 0 && f.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let lossy = String::from_utf8_lossy(&buf);
+    let body = if start > 0 {
+        match lossy.find('\n') {
+            Some(pos) => &lossy[pos + 1..],
+            None => "",
+        }
+    } else {
+        &lossy
+    };
+    for line in body.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let val = match parse_json(trimmed) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if val.get("type").and_then(|v| v.as_str()) != Some("USER_INPUT") {
+            continue;
+        }
+        let mut out = Vec::new();
+        if let Some(arr) = val.get("media").and_then(|v| v.as_array()) {
+            for item in arr {
+                let raw = item
+                    .get("uri")
+                    .or_else(|| item.get("path"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if raw.is_empty() {
+                    continue;
+                }
+                let cleaned = raw.strip_prefix("file://").unwrap_or(raw).trim();
+                if !cleaned.is_empty()
+                    && Path::new(cleaned).is_file()
+                    && !out.iter().any(|existing: &String| existing == cleaned)
+                {
+                    out.push(cleaned.to_string());
+                }
+            }
+        }
+        return out;
+    }
+    Vec::new()
+}
+
+fn execute_direct_relay_turn(
+    base: &Path,
+    cfg: &Config,
+    state: &mut RelayState,
+    prompt: &str,
+    transcript_path: &str,
+) -> Result<DirectRelayOutcome, String> {
+    let media_files = extract_latest_user_media(transcript_path);
+    let mut accounts = load_accounts(base);
+    if accounts.is_empty() {
+        return Err("no_accounts".to_string());
+    }
+    let mut seen_step = state.last_synced_step_index;
+    let mut last_err = String::from("no ready account available");
+    for _ in 0..accounts.len() {
+        let now = now_ms();
+        let idx = if let Some(pos) = accounts.iter().position(|a| {
+            a.id == cfg.active_account_id && a.cooldown_until_ms <= now && !a.cookie.is_empty()
+        }) {
+            pos
+        } else if let Some(pos) = accounts
+            .iter()
+            .position(|a| a.cooldown_until_ms <= now && !a.cookie.is_empty())
+        {
+            pos
+        } else {
+            break;
+        };
+
+        let picked_model = pick_model(&accounts[idx].available_models, &state.model);
+        let model_id = picked_model.map(|m| m.mode_id.clone()).unwrap_or_default();
+        let mode_cat = picked_model.map(|m| m.mode_category).unwrap_or(0);
+        let switched_account = !state.account_email.is_empty()
+            && !state.account_email.eq_ignore_ascii_case(&accounts[idx].email);
+        let use_conv = if switched_account {
+            ""
+        } else {
+            &state.gemini_conversation_id
+        };
+        let use_req = if switched_account {
+            ""
+        } else {
+            &state.parent_request_id
+        };
+        let use_resp = if switched_account {
+            ""
+        } else {
+            &state.parent_response_id
+        };
+
+        let needs_ctx = !state.prior_synced || state.dirty_since_off || switched_account;
+        let ctx_owned = if needs_ctx {
+            let after_step = if switched_account {
+                0
+            } else {
+                state.last_synced_step_index
+            };
+            let (c, s) =
+                extract_transcript_context_since(transcript_path, prompt, after_step, 8, 5000);
+            if s > seen_step {
+                seen_step = s;
+            }
+            c
+        } else {
+            String::new()
+        };
+        let ctx_for_call = if ctx_owned.is_empty() {
+            HANDOFF_INSTRUCTION.to_string()
+        } else {
+            format!("{}\n\n{}", HANDOFF_INSTRUCTION, ctx_owned)
+        };
+
+        let _ = ensure_fresh_account_cookie(base, &mut accounts[idx], false);
+        let mut res = send_chat_auto(
+            base,
+            &mut accounts[idx],
+            prompt,
+            &model_id,
+            mode_cat,
+            &state.effort,
+            use_conv,
+            use_req,
+            use_resp,
+            &ctx_for_call,
+            &media_files,
+            None,
+            "auto",
+        );
+        if matches!(res, Err(ClientError::AuthExpired(_)))
+            && ensure_fresh_account_cookie(base, &mut accounts[idx], true)
+        {
+            res = send_chat_auto(
+                base,
+                &mut accounts[idx],
+                prompt,
+                &model_id,
+                mode_cat,
+                &state.effort,
+                use_conv,
+                use_req,
+                use_resp,
+                &ctx_for_call,
+                &[],
+                None,
+                "auto",
+            );
+        }
+        if matches!(res, Err(ClientError::Parse(_))) && !use_conv.is_empty() {
+            let (retry_ctx, s) =
+                extract_transcript_context_since(transcript_path, prompt, 0, 8, 5000);
+            if s > seen_step {
+                seen_step = s;
+            }
+            let retry_prefix = if retry_ctx.is_empty() {
+                HANDOFF_INSTRUCTION.to_string()
+            } else {
+                format!("{}\n\n{}", HANDOFF_INSTRUCTION, retry_ctx)
+            };
+            res = send_chat_auto(
+                base,
+                &mut accounts[idx],
+                prompt,
+                &model_id,
+                mode_cat,
+                &state.effort,
+                "",
+                "",
+                "",
+                &retry_prefix,
+                &media_files,
+                None,
+                "auto",
+            );
+        }
+
+        match res {
+            Ok((reply, transport_used)) => {
+                let _ = record_usage(base, &mut accounts[idx], prompt.len(), reply.text.len());
+                state.account_email = accounts[idx].email.clone();
+                state.last_transport = transport_used.to_string();
+                state.gemini_conversation_id = reply.conversation_id;
+                state.parent_request_id = reply.request_id;
+                state.parent_response_id = reply.response_id;
+                state.prior_synced = true;
+                let latest = latest_transcript_step_index(transcript_path);
+                if latest > 0 && latest < state.last_synced_step_index {
+                    state.last_synced_step_index = latest;
+                } else {
+                    state.last_synced_step_index =
+                        state.last_synced_step_index.max(seen_step).max(latest);
+                }
+                if let Some(note) = parse_handoff_marker(&reply.text) {
+                    state.dirty_since_off = true;
+                    let _ = save_relay(base, state);
+                    return Ok(DirectRelayOutcome::HandoffLocal(note));
+                }
+                state.dirty_since_off = false;
+                let _ = save_relay(base, state);
+
+                let mut out_text = reply.text;
+                if !reply.images.is_empty() {
+                    out_text.push_str("\n\n### Generated Images (Gemini Web)");
+                    for img in &reply.images {
+                        if let Some(ref sp) = img.saved_path {
+                            let bname = Path::new(sp)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("image");
+                            out_text.push_str(&format!("\n- [{}](file://{}) (`{}`)", bname, sp, sp));
+                        } else {
+                            out_text.push_str(&format!(
+                                "\n- {} (auto-download failed): {}",
+                                img.alt, img.url
+                            ));
+                        }
+                    }
+                }
+                out_text.push_str(&format!(
+                    "\n\n> [ZRagy | {} | /{} | 0 Antigravity tokens]",
+                    state.model, transport_used
+                ));
+                return Ok(DirectRelayOutcome::Reply(out_text));
+            }
+            Err(ClientError::RateLimited429(m)) => {
+                let _ = mark_rate_limited_429(base, &mut accounts[idx], 15 * 60 * 1000);
+                last_err = format!("Rate limit 429: {}", m);
+                continue;
+            }
+            Err(ClientError::AuthExpired(m)) => {
+                return Err(format!(
+                    "Gemini Web session expired ({}). Sign in again via /zragy-login or Settings > Application ZR > ZRagy.",
+                    m
+                ));
+            }
+            Err(e) => {
+                return Err(format!("ZRagy direct relay failed: {}", e));
+            }
+        }
+    }
+    Err(format!("ZRagy direct relay gagal: {}", last_err))
 }
 
 fn parse_slash_command(trimmed: &str) -> Option<(&str, &str)> {
@@ -150,6 +806,13 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
         return "{}".to_string();
     }
 
+    let transcript_path = input
+        .get("transcriptPath")
+        .or_else(|| input.get("transcript_path"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+
     let cfg = load_config(base);
     let mut state = load_relay(base, conv_id, &cfg.default_model);
     let accounts = load_accounts(base);
@@ -199,8 +862,9 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                 state.last_transport.as_str()
             };
             let md = format!(
-                "**ZRagy Status**\n- Relay: `{}`\n- Model: `{}`\n- Active account: `{}`\n- Agent (/agent): `{}`\n- Last transport: `{}`\n- Local requests today: `{}`\n- Gemini Web binding: `{}`\n- Unsynced local delta: `{}`",
+                "**ZRagy Status**\n- Relay: `{}`\n- Direct 0-token: `{}`\n- Model: `{}`\n- Active account: `{}`\n- Agent (/agent): `{}`\n- Last transport: `{}`\n- Local requests today: `{}`\n- Gemini Web binding: `{}`\n- Unsynced local delta: `{}`",
                 if state.relay_enabled { "ON" } else { "OFF" },
+                if direct_hook_enabled() { "ON" } else { "OFF" },
                 state.model,
                 acc_label,
                 agent_label,
@@ -216,7 +880,9 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             state.gemini_conversation_id.clear();
             state.parent_request_id.clear();
             state.parent_response_id.clear();
-            state.prior_synced = false;
+            let latest = latest_transcript_step_index(transcript_path);
+            state.last_synced_step_index = latest;
+            state.prior_synced = latest > 0;
             state.dirty_since_off = false;
             let _ = save_relay(base, &state);
             return hook_result(
@@ -272,6 +938,42 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             state.account_email = acc.email.clone();
         }
         let _ = save_relay(base, &state);
+
+        let has_ready_account = pick_ready_account(&accounts, &cfg.active_account_id, now).is_some();
+        if !is_banana
+            && !is_veo
+            && direct_hook_enabled()
+            && has_ready_account
+            && !has_input_attachments(&input, last_input)
+        {
+            if rest.is_empty() {
+                let msg = format!(
+                    "ZRagy ON (`{}` | direct 0-token). Chat teks biasa langsung dijawab Gemini Web tanpa memotong kuota Antigravity.",
+                    requested_model
+                );
+                return hook_result(vec![system_step("", Some(&msg))], true);
+            }
+            return match execute_direct_relay_turn(base, &cfg, &mut state, rest, transcript_path) {
+                Ok(DirectRelayOutcome::Reply(text)) => {
+                    hook_result(vec![system_step(&text, Some(&text))], true)
+                }
+                Ok(DirectRelayOutcome::HandoffLocal(note)) => {
+                    if note.trim().is_empty() {
+                        "{}".to_string()
+                    } else {
+                        let instr = format!("[ZRagy AI Auto-Handoff]\n{}", note);
+                        hook_result(vec![system_step(&instr, None)], false)
+                    }
+                }
+                Err(e) => {
+                    let md = format!(
+                        "**ZRagy Direct Relay Error**\n{}\n\n> [ZRagy | {} | direct | 0 Antigravity tokens]",
+                        e, state.model
+                    );
+                    hook_result(vec![system_step("", Some(&md))], true)
+                }
+            };
+        }
 
         let sync_tag = if !state.prior_synced {
             ", sync: prior_context"
@@ -336,8 +1038,46 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
 
     if state.relay_enabled {
         if looks_like_local_exec(last_input) {
-            let warn = "ZRagy mode is active. For local file edits, builds, or tests, run `/zragy-off` so the local Antigravity model can execute them (Gemini Web binding is preserved).";
-            return hook_result(vec![system_step(warn, Some(warn))], false);
+            if (!state.gemini_conversation_id.is_empty() || state.last_synced_step_index > 0) && !state.dirty_since_off {
+                state.dirty_since_off = true;
+                let _ = save_relay(base, &state);
+            }
+            return "{}".to_string();
+        }
+        let has_attachments = has_input_attachments(&input, last_input);
+        let has_ready_account = pick_ready_account(&accounts, &cfg.active_account_id, now).is_some();
+        if state.model != "veo"
+            && state.model != "banana"
+            && !has_attachments
+            && direct_hook_enabled()
+            && has_ready_account
+        {
+            return match execute_direct_relay_turn(
+                base,
+                &cfg,
+                &mut state,
+                last_input,
+                transcript_path,
+            ) {
+                Ok(DirectRelayOutcome::Reply(text)) => {
+                    hook_result(vec![system_step(&text, Some(&text))], true)
+                }
+                Ok(DirectRelayOutcome::HandoffLocal(note)) => {
+                    if note.trim().is_empty() {
+                        "{}".to_string()
+                    } else {
+                        let instr = format!("[ZRagy AI Auto-Handoff]\n{}", note);
+                        hook_result(vec![system_step(&instr, None)], false)
+                    }
+                }
+                Err(e) => {
+                    let md = format!(
+                        "**ZRagy Direct Relay Error**\n{}\n\n> [ZRagy | {} | direct | 0 Antigravity tokens]",
+                        e, state.model
+                    );
+                    hook_result(vec![system_step("", Some(&md))], true)
+                }
+            };
         }
         let sync_tag = if !state.prior_synced {
             ", sync: prior_context"
@@ -366,7 +1106,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
     }
 
     // Relay OFF: if already bound to a Gemini Web conversation, mark dirty for next resume.
-    if !state.gemini_conversation_id.is_empty() && !state.dirty_since_off {
+    if (!state.gemini_conversation_id.is_empty() || state.last_synced_step_index > 0) && !state.dirty_since_off {
         state.dirty_since_off = true;
         let _ = save_relay(base, &state);
     }

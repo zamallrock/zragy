@@ -49,7 +49,7 @@ if [ "$BIN" != "--bootstrap" ] && [ -x "$CACHE_BIN/$BIN$EXE" ]; then
     fi
 fi
 
-# Non-blocking guard for zragy-hook so the 5s hook timeout never fires on cold start
+# Non-blocking guard for zragy-hook so the hook timeout never fires on cold start
 if [ "$BIN" = "zragy-hook" ]; then
     sh "$PLUGIN_DIR/scripts/zragy-run.sh" --bootstrap >/dev/null 2>&1 &
     printf '{}\n'
