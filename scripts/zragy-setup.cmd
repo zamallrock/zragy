@@ -9,7 +9,7 @@ if defined USERPROFILE (
     set "CACHE_BIN=%HOME%\.config\zragy\bin"
 )
 
-set "VER=1.3.2-zr"
+set "VER=1.3.3-zr"
 if exist "%PLUGIN_DIR%\plugin.json" (
     for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "(Get-Content -Raw '%PLUGIN_DIR%\plugin.json' | ConvertFrom-Json).version" 2^>nul`) do (
         if not "%%V"=="" set "VER=%%V"

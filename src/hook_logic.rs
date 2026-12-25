@@ -1,13 +1,15 @@
 // Clean-room PreInvocation hook logic emitting strict PreInvocationHookResult protojson.
 
 use crate::gemini_client::{
-    ensure_fresh_account_cookie, pick_model, send_chat_auto, ClientError,
+    ensure_fresh_account_cookie, pick_model, send_chat_auto, ClientError, GeneratedImage,
+    FEATURE_MODE_NANO_BANANA,
 };
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
-    load_accounts, load_config, load_relay, mark_rate_limited_429, now_ms, pick_ready_account,
-    record_usage, relay_exists, remove_account, remove_all_accounts, save_relay,
-    sync_dynamic_model_skills, sync_dynamic_model_skills_if_changed, Config, RelayState,
+    load_accounts, load_config, load_relay, mark_rate_limited_429, now_ms, path_to_file_uri,
+    pick_ready_account, record_usage, relay_exists, remove_account, remove_all_accounts,
+    save_preview_media_to_gallery, save_relay, sync_dynamic_model_skills,
+    sync_dynamic_model_skills_if_changed, Config, RelayState,
 };
 use std::env;
 use std::fs::File;
@@ -516,6 +518,7 @@ pub fn extract_latest_user_media(transcript_path: &str) -> Vec<String> {
 }
 
 pub const DEFAULT_MEDIA_PROMPT: &str = "Analyze the attached file(s) and summarize or describe their content.";
+pub const DEFAULT_BANANA_MEDIA_PROMPT: &str = "Create a high-quality refined variation based on the attached reference image, preserving the subject, composition, and visual style.";
 
 pub fn extract_input_media(input: &JsonValue, transcript_path: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -602,7 +605,9 @@ fn execute_direct_relay_turn(
             &state.parent_response_id
         };
 
-        let needs_ctx = !state.prior_synced || state.dirty_since_off || switched_account;
+        let is_banana = state.model == "banana";
+        let needs_ctx =
+            !is_banana && (!state.prior_synced || state.dirty_since_off || switched_account);
         let ctx_owned = if needs_ctx {
             let after_step = if switched_account {
                 0
@@ -618,7 +623,14 @@ fn execute_direct_relay_turn(
         } else {
             String::new()
         };
-        let ctx_for_call = if ctx_owned.is_empty() {
+        let feature_mode = if is_banana {
+            Some(FEATURE_MODE_NANO_BANANA)
+        } else {
+            None
+        };
+        let ctx_for_call = if is_banana {
+            ctx_owned.clone()
+        } else if ctx_owned.is_empty() {
             HANDOFF_INSTRUCTION.to_string()
         } else {
             format!("{}\n\n{}", HANDOFF_INSTRUCTION, ctx_owned)
@@ -637,7 +649,7 @@ fn execute_direct_relay_turn(
             use_resp,
             &ctx_for_call,
             &media_files,
-            None,
+            feature_mode,
             "auto",
         );
         if matches!(res, Err(ClientError::AuthExpired(_)))
@@ -655,20 +667,24 @@ fn execute_direct_relay_turn(
                 use_resp,
                 &ctx_for_call,
                 media_files,
-                None,
+                feature_mode,
                 "auto",
             );
         }
         if matches!(res, Err(ClientError::Parse(_))) && !use_conv.is_empty() {
-            let (retry_ctx, s) =
-                extract_transcript_context_since(transcript_path, prompt, 0, 8, 5000);
-            if s > seen_step {
-                seen_step = s;
-            }
-            let retry_prefix = if retry_ctx.is_empty() {
-                HANDOFF_INSTRUCTION.to_string()
+            let retry_prefix = if is_banana {
+                String::new()
             } else {
-                format!("{}\n\n{}", HANDOFF_INSTRUCTION, retry_ctx)
+                let (retry_ctx, s) =
+                    extract_transcript_context_since(transcript_path, prompt, 0, 8, 5000);
+                if s > seen_step {
+                    seen_step = s;
+                }
+                if retry_ctx.is_empty() {
+                    HANDOFF_INSTRUCTION.to_string()
+                } else {
+                    format!("{}\n\n{}", HANDOFF_INSTRUCTION, retry_ctx)
+                }
             };
             res = send_chat_auto(
                 base,
@@ -682,7 +698,7 @@ fn execute_direct_relay_turn(
                 "",
                 &retry_prefix,
                 &media_files,
-                None,
+                feature_mode,
                 "auto",
             );
         }
@@ -695,40 +711,34 @@ fn execute_direct_relay_turn(
                 state.gemini_conversation_id = reply.conversation_id;
                 state.parent_request_id = reply.request_id;
                 state.parent_response_id = reply.response_id;
-                state.prior_synced = true;
-                let latest = latest_transcript_step_index(transcript_path);
-                if latest > 0 && latest < state.last_synced_step_index {
-                    state.last_synced_step_index = latest;
-                } else {
-                    state.last_synced_step_index =
-                        state.last_synced_step_index.max(seen_step).max(latest);
+                if !is_banana {
+                    state.prior_synced = true;
+                    let latest = latest_transcript_step_index(transcript_path);
+                    if latest > 0 && latest < state.last_synced_step_index {
+                        state.last_synced_step_index = latest;
+                    } else {
+                        state.last_synced_step_index =
+                            state.last_synced_step_index.max(seen_step).max(latest);
+                    }
+                    if let Some(note) = parse_handoff_marker(&reply.text) {
+                        state.dirty_since_off = true;
+                        let _ = save_relay(base, state);
+                        return Ok(DirectRelayOutcome::HandoffLocal(note));
+                    }
+                    state.dirty_since_off = false;
                 }
-                if let Some(note) = parse_handoff_marker(&reply.text) {
-                    state.dirty_since_off = true;
-                    let _ = save_relay(base, state);
-                    return Ok(DirectRelayOutcome::HandoffLocal(note));
+                let new_previews: Vec<String> = reply
+                    .images
+                    .iter()
+                    .filter_map(|i| i.saved_path.clone())
+                    .collect();
+                if !new_previews.is_empty() {
+                    state.last_preview_media = new_previews;
                 }
-                state.dirty_since_off = false;
                 let _ = save_relay(base, state);
 
                 let mut out_text = reply.text;
-                if !reply.images.is_empty() {
-                    out_text.push_str("\n\n### Generated Images (Gemini Web)");
-                    for img in &reply.images {
-                        if let Some(ref sp) = img.saved_path {
-                            let bname = Path::new(sp)
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("image");
-                            out_text.push_str(&format!("\n- [{}](file://{}) (`{}`)", bname, sp, sp));
-                        } else {
-                            out_text.push_str(&format!(
-                                "\n- {} (auto-download failed): {}",
-                                img.alt, img.url
-                            ));
-                        }
-                    }
-                }
+                out_text.push_str(&format_preview_images_markdown(&reply.images));
                 out_text.push_str(&format!(
                     "\n\n> [ZRagy | {} | /{} | 0 Antigravity tokens]",
                     state.model, transport_used
@@ -754,6 +764,40 @@ fn execute_direct_relay_turn(
     Err(format!("ZRagy direct relay gagal: {}", last_err))
 }
 
+pub fn format_preview_images_markdown(images: &[GeneratedImage]) -> String {
+    if images.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut saved_uris: Vec<String> = Vec::new();
+    for (i, img) in images.iter().enumerate() {
+        if let Some(ref sp) = img.saved_path {
+            let uri = path_to_file_uri(sp);
+            out.push_str(&format!("\n\n![Gemini Preview {}]({})", i + 1, uri));
+            saved_uris.push(uri);
+        } else {
+            out.push_str(&format!(
+                "\n- {} (gagal memuat preview): {}",
+                img.alt, img.url
+            ));
+        }
+    }
+    if !saved_uris.is_empty() {
+        if saved_uris.len() == 1 {
+            out.push_str(&format!(
+                "\n\n> Simpan ke Galeri (`Pictures/ZRagy`): ketik `/zragy save` | [Buka preview]({})",
+                saved_uris[0]
+            ));
+        } else {
+            out.push_str(&format!(
+                "\n\n> Simpan ke Galeri (`Pictures/ZRagy`): ketik `/zragy save` (atau `/zragy save 1` .. `/zragy save {}`)",
+                saved_uris.len()
+            ));
+        }
+    }
+    out
+}
+
 fn parse_slash_command(trimmed: &str) -> Option<(&str, &str)> {
     let first_ws = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
     let cmd = &trimmed[..first_ws];
@@ -763,6 +807,21 @@ fn parse_slash_command(trimmed: &str) -> Option<(&str, &str)> {
     } else {
         None
     }
+}
+
+pub fn is_other_slash_command(prompt: &str) -> bool {
+    let trimmed = prompt.trim();
+    if !trimmed.starts_with('/') || parse_slash_command(trimmed).is_some() {
+        return false;
+    }
+    let first_ws = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+    let name = &trimmed[1..first_ws];
+    if name.is_empty() || name.contains('/') || name.contains('\\') {
+        return false;
+    }
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
 }
 
 fn is_non_user_wakeup(input: &JsonValue) -> bool {
@@ -931,6 +990,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             state.gemini_conversation_id.clear();
             state.parent_request_id.clear();
             state.parent_response_id.clear();
+            state.last_preview_media.clear();
             let latest = latest_transcript_step_index(transcript_path);
             state.last_synced_step_index = latest;
             state.prior_synced = latest > 0;
@@ -943,6 +1003,29 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                 )],
                 true,
             );
+        }
+
+        if cmd == "/zragy-save"
+            || (cmd == "/zragy"
+                && (rest.eq_ignore_ascii_case("save")
+                    || rest.to_ascii_lowercase().starts_with("save ")))
+        {
+            let selector = if cmd == "/zragy-save" {
+                rest.trim()
+            } else {
+                rest[4..].trim()
+            };
+            return match save_preview_media_to_gallery(&state.last_preview_media, selector) {
+                Ok(saved) => {
+                    let mut md = String::from("**Disimpan ke Galeri**");
+                    for (name, dest) in saved {
+                        let uri = path_to_file_uri(&dest);
+                        md.push_str(&format!("\n- [{}]({}) (`{}`)", name, uri, dest));
+                    }
+                    hook_result(vec![system_step("", Some(&md))], true)
+                }
+                Err(e) => hook_result(vec![system_step("", Some(&e))], true),
+            };
         }
 
         if cmd == "/zragy-login"
@@ -983,6 +1066,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                         state.gemini_conversation_id.clear();
                         state.parent_request_id.clear();
                         state.parent_response_id.clear();
+                        state.last_preview_media.clear();
                         state.account_email.clear();
                         state.relay_enabled = false;
                         let _ = save_relay(base, &state);
@@ -1043,6 +1127,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                         state.gemini_conversation_id.clear();
                         state.parent_request_id.clear();
                         state.parent_response_id.clear();
+                        state.last_preview_media.clear();
                         state.account_email = new_active
                             .map(|a| {
                                 if a.email.is_empty() {
@@ -1107,20 +1192,27 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
         let _ = save_relay(base, &state);
 
         let has_ready_account = pick_ready_account(&accounts, &cfg.active_account_id, now).is_some();
-        if !is_banana
-            && !is_veo
+        if !is_veo
             && direct_hook_enabled()
             && has_ready_account
         {
             if rest.is_empty() && input_media.is_empty() {
-                let msg = format!(
-                    "ZRagy ON (`{}` | direct 0-token). Chat teks biasa langsung dijawab Gemini Web tanpa memotong kuota Antigravity.",
-                    requested_model
-                );
+                let msg = if is_banana {
+                    "ZRagy mode: Nano Banana 3 ON (direct 0-token). Kirim prompt gambar/edit berikutnya; hasil tampil sebagai preview dan bisa disimpan ke Galeri dengan `/zragy save`.".to_string()
+                } else {
+                    format!(
+                        "ZRagy ON (`{}` | direct 0-token). Chat teks biasa langsung dijawab Gemini Web tanpa memotong kuota Antigravity.",
+                        requested_model
+                    )
+                };
                 return hook_result(vec![system_step("", Some(&msg))], true);
             }
             let effective_prompt = if rest.is_empty() {
-                DEFAULT_MEDIA_PROMPT
+                if is_banana {
+                    DEFAULT_BANANA_MEDIA_PROMPT
+                } else {
+                    DEFAULT_MEDIA_PROMPT
+                }
             } else {
                 rest
             };
@@ -1211,13 +1303,14 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
         && cfg.default_relay
         && !relay_exists(base, conv_id)
         && is_new_chat
+        && !is_other_slash_command(last_input)
     {
         state.relay_enabled = true;
         let _ = save_relay(base, &state);
     }
 
     if state.relay_enabled {
-        if looks_like_local_exec(last_input) {
+        if is_other_slash_command(last_input) || looks_like_local_exec(last_input) {
             if (!state.gemini_conversation_id.is_empty() || state.last_synced_step_index > 0) && !state.dirty_since_off {
                 state.dirty_since_off = true;
                 let _ = save_relay(base, &state);
@@ -1226,12 +1319,15 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
         }
         let has_ready_account = pick_ready_account(&accounts, &cfg.active_account_id, now).is_some();
         if state.model != "veo"
-            && state.model != "banana"
             && direct_hook_enabled()
             && has_ready_account
         {
             let effective_prompt = if last_input.is_empty() {
-                DEFAULT_MEDIA_PROMPT
+                if state.model == "banana" {
+                    DEFAULT_BANANA_MEDIA_PROMPT
+                } else {
+                    DEFAULT_MEDIA_PROMPT
+                }
             } else {
                 last_input
             };

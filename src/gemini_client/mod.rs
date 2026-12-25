@@ -1,7 +1,9 @@
 // Clean-room HTTPS transport via `curl --config -` so cookies never leak in process argv.
 
 use crate::json::{parse_json, JsonValue};
-use crate::storage::{media_output_dir, now_ms, save_account, Account, ModelInfo};
+use crate::storage::{
+    now_ms, preview_cache_dir, prune_preview_cache, save_account, Account, ModelInfo,
+};
 use std::env;
 use std::io::Write;
 use std::path::Path;
@@ -59,6 +61,7 @@ pub struct VideoGenerationResult {
     pub status: String,
     pub message: String,
     pub saved_path: Option<String>,
+    pub thumbnail_path: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -862,7 +865,7 @@ pub fn send_chat(
         &uploaded,
         feature_mode,
     );
-    let mut reply = match first {
+    let reply = match first {
         Err(ClientError::Network(ref m))
             if !effective_model_id.is_empty()
                 && (m.contains("timed out") || m.contains("too slow")) =>
@@ -893,15 +896,23 @@ pub fn send_chat(
         other => other?,
     };
 
-    if !reply.images.is_empty() {
-        let out_dir = media_output_dir();
-        for (i, img) in reply.images.iter_mut().take(4).enumerate() {
-            if let Ok(saved) = download_generated_image(cookie, &img.url, &out_dir, i + 1) {
-                img.saved_path = Some(saved.to_string_lossy().to_string());
-            }
+    Ok(reply)
+}
+
+pub fn cache_reply_images(cookie: &str, reply: &mut ChatReply, cache_dir: &Path, prune_max: usize) {
+    if reply.images.is_empty() {
+        return;
+    }
+    let mut cached_any = false;
+    for (i, img) in reply.images.iter_mut().take(4).enumerate() {
+        if let Ok(saved) = download_generated_image(cookie, &img.url, cache_dir, i + 1) {
+            img.saved_path = Some(saved.to_string_lossy().to_string());
+            cached_any = true;
         }
     }
-    Ok(reply)
+    if cached_any {
+        prune_preview_cache(cache_dir, prune_max);
+    }
 }
 
 fn send_chat_once(
@@ -971,6 +982,30 @@ fn send_chat_once(
     parse_stream_reply(&resp, conv_id, req_id, resp_id)
 }
 
+fn strip_internal_agent_tags(line: &str) -> String {
+    const TAG_PREFIX: &str = "<styleelicitation";
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let Some(idx) = lower.find(TAG_PREFIX) else {
+            out.push_str(rest);
+            break;
+        };
+        let after_prefix = &rest[idx + TAG_PREFIX.len()..];
+        let trimmed_after = after_prefix.trim_start();
+        if let Some(after_tag) = trimmed_after.strip_prefix("/>") {
+            out.push_str(&rest[..idx]);
+            rest = after_tag;
+        } else {
+            let step = idx + TAG_PREFIX.len();
+            out.push_str(&rest[..step]);
+            rest = &rest[step..];
+        }
+    }
+    out
+}
+
 pub fn clean_reply_text(raw: &str) -> String {
     // Strip internal [cite: ...] tags without disturbing normal markdown links.
     let mut no_cite = String::with_capacity(raw.len());
@@ -1011,16 +1046,50 @@ pub fn clean_reply_text(raw: &str) -> String {
         cleaned = next_out;
     }
 
-    cleaned
-        .lines()
-        .map(|l| l.trim_end())
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string()
+    let mut out: Vec<String> = Vec::new();
+    let mut in_fence = false;
+    let mut blank_run: usize = 0;
+    for raw_line in cleaned.lines() {
+        let lead = raw_line.trim_start();
+        if lead.starts_with("```") || lead.starts_with("~~~") {
+            let line = if !in_fence && lead.starts_with("```") {
+                if let Some(qidx) = raw_line.find("?code_reference") {
+                    raw_line[..qidx].trim_end()
+                } else {
+                    raw_line.trim_end()
+                }
+            } else {
+                raw_line.trim_end()
+            };
+            in_fence = !in_fence;
+            blank_run = 0;
+            out.push(line.to_string());
+            continue;
+        }
+        if in_fence {
+            let line = raw_line.trim_end();
+            if !line.is_empty() {
+                blank_run = 0;
+            }
+            out.push(line.to_string());
+            continue;
+        }
+        let stripped = strip_internal_agent_tags(raw_line);
+        let line = stripped.trim_end();
+        if line.is_empty() {
+            blank_run += 1;
+            if blank_run == 1 {
+                out.push(String::new());
+            }
+        } else {
+            blank_run = 0;
+            out.push(line.to_string());
+        }
+    }
+    out.join("\n").trim().to_string()
 }
 
-fn collect_generated_images(val: &JsonValue, urls: &mut Vec<String>) {
+pub(super) fn collect_generated_images(val: &JsonValue, urls: &mut Vec<String>) {
     match val {
         JsonValue::String(s) => {
             if s.starts_with("https://lh3.googleusercontent.com/gg-dl/")
@@ -1385,7 +1454,15 @@ pub fn send_chat_auto(
             resp_id,
             context_prefix,
         ) {
-            Ok(outcome) => {
+            Ok(mut outcome) => {
+                if !outcome.reply.images.is_empty() {
+                    cache_reply_images(
+                        &acc.cookie,
+                        &mut outcome.reply,
+                        &preview_cache_dir(base),
+                        40,
+                    );
+                }
                 let mut changed = false;
                 if !acc.agent_supported {
                     acc.agent_supported = true;
@@ -1419,7 +1496,7 @@ pub fn send_chat_auto(
         }
     }
 
-    let reply = send_chat(
+    let mut reply = send_chat(
         &acc.cookie,
         message,
         model_id,
@@ -1430,6 +1507,9 @@ pub fn send_chat_auto(
         files,
         feature_mode,
     )?;
+    if !reply.images.is_empty() {
+        cache_reply_images(&acc.cookie, &mut reply, &preview_cache_dir(base), 40);
+    }
     Ok((reply, "app"))
 }
 

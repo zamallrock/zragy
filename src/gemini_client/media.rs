@@ -6,7 +6,7 @@ use super::{
     FEATURE_MODE_VEO,
 };
 use crate::json::{parse_json, JsonValue};
-use crate::storage::{now_ms, video_output_dir};
+use crate::storage::{now_ms, preview_cache_dir, prune_preview_cache, zragy_home};
 use std::env;
 use std::fs;
 use std::io::Write;
@@ -64,11 +64,25 @@ pub fn guess_mime_type(path: &str) -> &'static str {
         "webp" => "image/webp",
         "gif" => "image/gif",
         "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
         "pdf" => "application/pdf",
+        "doc" => "application/msword",
+        "xls" => "application/vnd.ms-excel",
+        "ppt" => "application/vnd.ms-powerpoint",
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        "txt" | "log" | "toml" | "kt" => "text/plain",
+        "docm" => "application/vnd.ms-word.document.macroEnabled.12",
+        "xlsm" => "application/vnd.ms-excel.sheet.macroEnabled.12",
+        "xlsb" => "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+        "pptm" => "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "odp" => "application/vnd.oasis.opendocument.presentation",
+        "rtf" => "application/rtf",
+        "txt" | "log" | "toml" | "kt" | "tsv" => "text/plain",
         "md" => "text/markdown",
         "json" => "application/json",
         "csv" => "text/csv",
@@ -798,13 +812,67 @@ pub fn start_video_generation(
             status_msg
         },
         saved_path: None,
+        thumbnail_path: None,
     })
+}
+
+pub fn extract_video_thumbnail(mp4_path: &Path, out_dir: &Path) -> Option<PathBuf> {
+    let stem = mp4_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("zragy-veo");
+    let thumb_path = out_dir.join(format!("{}-thumb.jpg", stem));
+    let mp4_str = mp4_path.to_string_lossy().to_string();
+    let thumb_str = thumb_path.to_string_lossy().to_string();
+
+    for seek in [Some("0.5"), None] {
+        let _ = fs::remove_file(&thumb_path);
+        let mut cmd = Command::new("ffmpeg");
+        cmd.arg("-y").arg("-loglevel").arg("error");
+        if let Some(ss) = seek {
+            cmd.arg("-ss").arg(ss);
+        }
+        cmd.arg("-i")
+            .arg(&mp4_str)
+            .arg("-frames:v")
+            .arg("1")
+            .arg("-vf")
+            .arg("scale='min(720,iw)':-2")
+            .arg("-q:v")
+            .arg("4")
+            .arg(&thumb_str)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Ok(status) = cmd.status() {
+            if status.success() {
+                if let Ok(bytes) = fs::read(&thumb_path) {
+                    if !bytes.is_empty() && detect_image_ext(&bytes).is_some() {
+                        return Some(thumb_path);
+                    }
+                }
+            }
+        }
+    }
+    let _ = fs::remove_file(&thumb_path);
+    None
 }
 
 pub fn poll_and_download_video(
     cookie: &str,
     conv_id: &str,
     max_wait_secs: u64,
+) -> Result<VideoGenerationResult, ClientError> {
+    let cache_dir = preview_cache_dir(&zragy_home());
+    poll_and_download_video_to(cookie, conv_id, max_wait_secs, &cache_dir, Some(40))
+}
+
+pub fn poll_and_download_video_to(
+    cookie: &str,
+    conv_id: &str,
+    max_wait_secs: u64,
+    out_dir: &Path,
+    prune_max: Option<usize>,
 ) -> Result<VideoGenerationResult, ClientError> {
     let cid = conv_id.trim();
     if !cid.starts_with("c_") {
@@ -912,12 +980,18 @@ pub fn poll_and_download_video(
         }
 
         if !candidates.is_empty() {
-            if let Ok(saved_path) = download_veo_mp4(cookie, &candidates, &video_output_dir()) {
+            if let Ok(saved_path) = download_veo_mp4(cookie, &candidates, out_dir) {
+                let thumbnail_path = extract_video_thumbnail(&saved_path, out_dir)
+                    .map(|p| p.to_string_lossy().to_string());
+                if let Some(max) = prune_max {
+                    prune_preview_cache(out_dir, max);
+                }
                 return Ok(VideoGenerationResult {
                     conversation_id: cid.to_string(),
                     status: "ready".to_string(),
-                    message: "Video Veo berhasil dibuat dan diunduh.".to_string(),
+                    message: "Video Veo siap (preview).".to_string(),
                     saved_path: Some(saved_path.to_string_lossy().to_string()),
+                    thumbnail_path,
                 });
             }
         }
@@ -934,6 +1008,7 @@ pub fn poll_and_download_video(
                 status: "failed".to_string(),
                 message: clean_reply_text(&latest_text),
                 saved_path: None,
+                thumbnail_path: None,
             });
         }
 
@@ -943,6 +1018,7 @@ pub fn poll_and_download_video(
                 status: "pending".to_string(),
                 message: "Video masih dirender di Gemini Web. Panggil lagi `zragy_generate_video` dengan `conversation_id` ini untuk mengecek dan mengunduh.".to_string(),
                 saved_path: None,
+                thumbnail_path: None,
             });
         }
         std::thread::sleep(std::time::Duration::from_secs(8));

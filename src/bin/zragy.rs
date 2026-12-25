@@ -5,14 +5,15 @@ use std::fs;
 use std::process;
 use zragy::desktop_login::{desktop_browser_login, import_cookies_and_sync};
 use zragy::gemini_client::{
-    ensure_fresh_account_cookie, list_remote_chats, pick_model, poll_and_download_video,
+    ensure_fresh_account_cookie, list_remote_chats, pick_model, poll_and_download_video_to,
     read_remote_chat, send_chat_auto, start_video_generation, sync_models, ClientError,
     FEATURE_MODE_NANO_BANANA,
 };
 use zragy::storage::{
-    account_id_from_email, current_day_key, load_accounts, load_config, now_ms,
-    parse_netscape_cookies_txt, pick_ready_account, record_usage, remove_account,
-    remove_all_accounts, save_account, save_config, sync_dynamic_model_skills, zragy_home, Account,
+    account_id_from_email, current_day_key, load_accounts, load_config, load_relay, now_ms,
+    parse_netscape_cookies_txt, pick_ready_account, preview_cache_dir, record_usage,
+    remove_account, remove_all_accounts, save_account, save_config,
+    save_preview_media_to_gallery, sync_dynamic_model_skills, zragy_home, Account,
 };
 
 fn usage() {
@@ -30,6 +31,7 @@ fn usage() {
            zragy banana [--file <path>]... <prompt>\n\
            zragy veo [--file <path>]... [--wait <secs>] <prompt>\n\
            zragy veo-fetch <c_xxx> [--wait <secs>]\n\
+           zragy save <session_key|latest> [1..N|all]\n\
            zragy history [list|read <c_xxx>]\n\
            zragy config set default-relay <true|false>\n\
            zragy config set default-model <model>\n\
@@ -544,7 +546,7 @@ fn main() {
                     println!("{}", reply.text);
                     for img in &reply.images {
                         if let Some(ref sp) = img.saved_path {
-                            println!("saved_image: {}", sp);
+                            println!("preview_image: {}", sp);
                         }
                     }
                 }
@@ -596,11 +598,20 @@ fn main() {
                     println!("conversation_id: {}", started.conversation_id);
                     println!("{}", started.message);
                     if wait_secs > 0 {
-                        match poll_and_download_video(&accounts[idx].cookie, &started.conversation_id, wait_secs) {
+                        match poll_and_download_video_to(
+                            &accounts[idx].cookie,
+                            &started.conversation_id,
+                            wait_secs,
+                            &preview_cache_dir(&base),
+                            Some(40),
+                        ) {
                             Ok(res) => {
                                 println!("status: {}", res.status);
+                                if let Some(tp) = res.thumbnail_path {
+                                    println!("preview_thumbnail: {}", tp);
+                                }
                                 if let Some(sp) = res.saved_path {
-                                    println!("saved_video: {}", sp);
+                                    println!("preview_video: {}", sp);
                                 } else {
                                     println!("{}", res.message);
                                 }
@@ -641,12 +652,69 @@ fn main() {
                     process::exit(1);
                 }
             };
-            match poll_and_download_video(&active.cookie, cid, wait_secs) {
+            match poll_and_download_video_to(
+                &active.cookie,
+                cid,
+                wait_secs,
+                &preview_cache_dir(&base),
+                Some(40),
+            ) {
                 Ok(res) => {
                     println!("status: {}", res.status);
                     println!("{}", res.message);
+                    if let Some(tp) = res.thumbnail_path {
+                        println!("preview_thumbnail: {}", tp);
+                    }
                     if let Some(sp) = res.saved_path {
-                        println!("saved_video: {}", sp);
+                        println!("preview_video: {}", sp);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}", e);
+                    process::exit(1);
+                }
+            }
+        }
+        "save" => {
+            let session_arg = args.get(1).map(|s| s.trim()).unwrap_or("latest");
+            let selector = args.get(2).map(|s| s.trim()).unwrap_or("");
+            let session_key = if session_arg.is_empty() || session_arg.eq_ignore_ascii_case("latest")
+            {
+                let relays = base.join("relays");
+                let mut newest: Option<(std::time::SystemTime, String)> = None;
+                if let Ok(entries) = fs::read_dir(&relays) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                            continue;
+                        }
+                        let mtime = fs::metadata(&p)
+                            .and_then(|m| m.modified())
+                            .unwrap_or(std::time::UNIX_EPOCH);
+                        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                            let replace = newest.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true);
+                            if replace {
+                                newest = Some((mtime, stem.to_string()));
+                            }
+                        }
+                    }
+                }
+                match newest {
+                    Some((_, k)) => k,
+                    None => {
+                        eprintln!("No ZRagy session relay found.");
+                        process::exit(1);
+                    }
+                }
+            } else {
+                session_arg.to_string()
+            };
+            let cfg = load_config(&base);
+            let relay = load_relay(&base, &session_key, &cfg.default_model);
+            match save_preview_media_to_gallery(&relay.last_preview_media, selector) {
+                Ok(saved) => {
+                    for (name, dest) in saved {
+                        println!("saved: {} -> {}", name, dest);
                     }
                 }
                 Err(e) => {

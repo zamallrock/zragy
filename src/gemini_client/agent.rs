@@ -1,8 +1,9 @@
 // Gemini Web /agent GraphQL subscription transport and protobuf extension builders.
 
 use super::{
-    clean_reply_text, curl_request, curl_request_meta, fetch_session_meta, is_valid_mode_id,
-    AgentChatOutcome, ChatReply, ClientError, CLIENT_CAPABILITIES_IDS,
+    clean_reply_text, collect_generated_images, curl_request, curl_request_meta,
+    fetch_session_meta, is_valid_mode_id, AgentChatOutcome, ChatReply, ClientError,
+    GeneratedImage, CLIENT_CAPABILITIES_IDS,
 };
 use crate::desktop_login::base64_encode;
 use crate::json::{obj, parse_json, JsonValue};
@@ -295,6 +296,7 @@ pub fn parse_graphql_agent_reply(
     let mut req_id = fallback_req.to_string();
     let mut resp_id = fallback_resp.to_string();
     let mut best_text = String::new();
+    let mut image_urls: Vec<String> = Vec::new();
     let mut first_err: Option<(String, String)> = None;
 
     for item in &items {
@@ -384,6 +386,7 @@ pub fn parse_graphql_agent_reply(
             }
         }
         let resp = turn.get("response").unwrap_or(turn);
+        collect_generated_images(resp, &mut image_urls);
         let selected_id = resp
             .get("selectedResponseId")
             .and_then(|v| v.as_str())
@@ -448,14 +451,26 @@ pub fn parse_graphql_agent_reply(
         }
     }
 
-    let cleaned = clean_reply_text(&best_text);
-    if !cleaned.is_empty() {
+    let images: Vec<GeneratedImage> = image_urls
+        .into_iter()
+        .enumerate()
+        .map(|(i, url)| GeneratedImage {
+            url,
+            alt: format!("Gemini Image {}", i + 1),
+            saved_path: None,
+        })
+        .collect();
+    let mut cleaned = clean_reply_text(&best_text);
+    if !cleaned.is_empty() || !images.is_empty() {
+        if cleaned.is_empty() {
+            cleaned = "Gambar berhasil dibuat oleh Gemini Web.".to_string();
+        }
         return Ok(ChatReply {
             text: cleaned,
             conversation_id: conv_id,
             request_id: req_id,
             response_id: resp_id,
-            images: Vec::new(),
+            images,
         });
     }
 

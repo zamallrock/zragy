@@ -3,13 +3,15 @@
 use crate::desktop_login::{desktop_browser_login, import_cookies_and_sync};
 use crate::gemini_client::{
     ensure_fresh_account_cookie, list_remote_chats, parse_feature_mode, pick_model,
-    poll_and_download_video, read_remote_chat, send_chat_auto, start_video_generation, sync_models,
-    ClientError, FEATURE_MODE_NANO_BANANA,
+    poll_and_download_video_to, read_remote_chat, send_chat_auto, start_video_generation,
+    sync_models, ClientError, FEATURE_MODE_NANO_BANANA,
 };
+use crate::hook_logic::format_preview_images_markdown;
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
-    load_accounts, load_config, load_relay, mark_rate_limited_429, now_ms, pick_ready_account,
-    record_usage, remove_account, save_config, save_relay, sync_dynamic_model_skills, zragy_home,
+    load_accounts, load_config, load_relay, mark_rate_limited_429, now_ms, path_to_file_uri,
+    pick_ready_account, preview_cache_dir, record_usage, remove_account, save_config, save_relay,
+    sync_dynamic_model_skills, zragy_home,
 };
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -714,32 +716,17 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                         relay.parent_response_id = reply.response_id;
                         relay.prior_synced = true;
                         relay.dirty_since_off = false;
+                        let new_previews: Vec<String> = reply
+                            .images
+                            .iter()
+                            .filter_map(|i| i.saved_path.clone())
+                            .collect();
+                        if !new_previews.is_empty() {
+                            relay.last_preview_media = new_previews;
+                        }
                         let _ = save_relay(base, &relay);
                         let mut out_text = reply.text;
-                        if !reply.images.is_empty() {
-                            if feature_mode == Some(FEATURE_MODE_NANO_BANANA) {
-                                out_text.push_str("\n\n### Gambar Dihasilkan (Nano Banana / Gemini Web)");
-                            } else {
-                                out_text.push_str("\n\n### Gambar Dihasilkan (Gemini Web)");
-                            }
-                            for img in &reply.images {
-                                if let Some(ref sp) = img.saved_path {
-                                    let bname = Path::new(sp)
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or("image");
-                                    out_text.push_str(&format!(
-                                        "\n- [{}](file://{}) (`{}`)",
-                                        bname, sp, sp
-                                    ));
-                                } else {
-                                    out_text.push_str(&format!(
-                                        "\n- {} (gagal unduh otomatis): {}",
-                                        img.alt, img.url
-                                    ));
-                                }
-                            }
-                        }
+                        out_text.push_str(&format_preview_images_markdown(&reply.images));
                         return text_result(&out_text, false);
                     }
                     Err(ClientError::RateLimited429(msg)) => {
@@ -867,20 +854,30 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                     }
                 };
 
-                match poll_and_download_video(&accounts[idx].cookie, &cid_to_poll, wait_secs) {
+                match poll_and_download_video_to(
+                    &accounts[idx].cookie,
+                    &cid_to_poll,
+                    wait_secs,
+                    &preview_cache_dir(base),
+                    Some(40),
+                ) {
                     Ok(res) => {
                         if let Some(ref sp) = res.saved_path {
-                            let bname = Path::new(sp)
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("video.mp4");
+                            relay.last_preview_media = vec![sp.clone()];
+                            let _ = save_relay(base, &relay);
+                            let mp4_uri = path_to_file_uri(sp);
                             let size_mb = std::fs::metadata(sp)
                                 .map(|m| m.len() as f64 / (1024.0 * 1024.0))
                                 .unwrap_or(0.0);
-                            let out = format!(
-                                "{}\n\n### Video Dihasilkan (Google Veo / Gemini Web)\n- [{}](file://{}) (`{:.2} MB`, `{}`)\n- conversation_id: `{}`",
-                                res.message, bname, sp, size_mb, sp, res.conversation_id
-                            );
+                            let mut out = res.message.clone();
+                            if let Some(ref tp) = res.thumbnail_path {
+                                let thumb_uri = path_to_file_uri(tp);
+                                out.push_str(&format!("\n\n![Veo Video Preview]({})", thumb_uri));
+                            }
+                            out.push_str(&format!(
+                                "\n\n- [Putar Preview Video ({:.2} MB)]({})\n> Simpan ke Galeri (`Movies/ZRagy`): ketik `/zragy save`\n- conversation_id: `{}`",
+                                size_mb, mp4_uri, res.conversation_id
+                            ));
                             return text_result(&out, false);
                         }
                         let out = format!(

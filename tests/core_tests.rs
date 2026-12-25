@@ -1092,7 +1092,7 @@ fn test_package_version_matches_plugin_json() {
         .and_then(|v| v.as_str())
         .expect("plugin.json version");
     assert_eq!(env!("CARGO_PKG_VERSION"), plugin_ver);
-    assert_eq!(plugin_ver, "1.3.2-zr");
+    assert_eq!(plugin_ver, "1.3.3-zr");
 }
 
 #[test]
@@ -1858,4 +1858,305 @@ fn test_guess_mime_type_and_is_video_ext_cover_all_formats() {
     assert!(!is_video_ext("a.png"));
     assert!(!is_video_ext("a.mp3"));
     assert!(!is_video_ext("a.pdf"));
+}
+
+#[test]
+fn test_agent_graphql_extracts_generated_images_only_from_response() {
+    use zragy::gemini_client::parse_graphql_agent_reply;
+
+    let stream = r#"[{"data":{"generate":{"conversationId":"c_img1","requestId":"r_1","turn":{"request":{"query":{"attachments":[{"servingUrl":"https://lh3.googleusercontent.com/gg-dl/REQUEST_SHOULD_BE_IGNORED"}]}},"response":{"selectedResponseId":"rc_img1","modelResponses":[{"responseId":"rc_img1","markdownResponse":"Ini hasil gambarnya [cite: 1]\nhttp://googleusercontent.com/image_generation_content/0_14"}],"selectedParsedResponse":{"constrainedChildren":[{"text":"Ini hasil gambarnya "},{"generatedImageContent":[{"image":{"fileAttachment":{"servingUrl":"https://lh3.googleusercontent.com/gg-dl/GENERATED_IMG_1"}}}]}]}}}}}}]"#;
+    let reply = parse_graphql_agent_reply(stream, "", "", "").expect("parse agent image reply");
+    assert_eq!(reply.conversation_id, "c_img1");
+    assert_eq!(reply.text, "Ini hasil gambarnya");
+    assert_eq!(reply.images.len(), 1);
+    assert_eq!(
+        reply.images[0].url,
+        "https://lh3.googleusercontent.com/gg-dl/GENERATED_IMG_1"
+    );
+
+    // Image-only turn where markdownResponse contains only the stripped placeholder URL.
+    let img_only = r#"[{"data":{"generate":{"conversationId":"c_img2","turn":{"response":{"selectedResponseId":"rc_img2","modelResponses":[{"responseId":"rc_img2","markdownResponse":"http://googleusercontent.com/image_generation_content/0_14"}],"selectedParsedResponse":{"constrainedChildren":[{"generatedImageContent":[{"image":{"fileAttachment":{"servingUrl":"https://lh3.googleusercontent.com/gg-dl/GENERATED_IMG_ONLY"}}}]}]}}}}}}]"#;
+    let reply2 = parse_graphql_agent_reply(img_only, "", "", "").expect("parse image-only agent");
+    assert_eq!(reply2.images.len(), 1);
+    assert_eq!(
+        reply2.images[0].url,
+        "https://lh3.googleusercontent.com/gg-dl/GENERATED_IMG_ONLY"
+    );
+    assert!(!reply2.text.is_empty());
+}
+
+#[test]
+fn test_path_to_file_uri_and_prune_preview_cache() {
+    use zragy::storage::{path_to_file_uri, prune_preview_cache};
+
+    assert_eq!(
+        path_to_file_uri("/data/user/0/cache/img 1.png"),
+        "file:///data/user/0/cache/img%201.png"
+    );
+    assert_eq!(
+        path_to_file_uri(r"C:\Users\Dev Name\pic#1%a.png"),
+        "file:///C:/Users/Dev%20Name/pic%231%25a.png"
+    );
+
+    let dir = temp_dir("prune-cache");
+    for i in 0..5 {
+        let p = dir.join(format!("item-{}.png", i));
+        fs::write(&p, format!("data-{}", i)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    prune_preview_cache(&dir, 2);
+    let mut left: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    left.sort();
+    assert_eq!(left.len(), 2);
+    assert_eq!(left, vec!["item-3.png", "item-4.png"]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_preview_media_save_and_hook_commands() {
+    use zragy::storage::{save_preview_media_to_gallery, save_relay};
+
+    let base = temp_dir("preview-save");
+    let cache = zragy::storage::preview_cache_dir(&base);
+    let pics = base.join("out-pics");
+    let vids = base.join("out-vids");
+    fs::create_dir_all(&cache).unwrap();
+
+    let img_src = cache.join("zragy-img-test.png");
+    let vid_src = cache.join("zragy-veo-test.mp4");
+    fs::write(&img_src, b"PNGDATA").unwrap();
+    fs::write(&vid_src, b"MP4DATA").unwrap();
+
+    std::env::set_var("ZRAGY_MEDIA_DIR", &pics);
+    std::env::set_var("ZRAGY_VIDEO_DIR", &vids);
+
+    // Empty preview state returns clear error.
+    let empty_res = handle_pre_invocation(
+        &base,
+        r#"{"conversationId":"prev-empty","invocationNum":0,"lastUserInput":"/zragy save"}"#,
+    );
+    assert!(empty_res.contains("Belum ada preview"));
+    assert!(empty_res.contains("\"terminate\""));
+
+    // Seed relay with both image and video previews.
+    let mut st = load_relay(&base, "prev-sess", "auto-best");
+    st.relay_enabled = true;
+    st.gemini_conversation_id = "c_prev123".to_string();
+    st.last_preview_media = vec![
+        img_src.to_string_lossy().to_string(),
+        vid_src.to_string_lossy().to_string(),
+    ];
+    save_relay(&base, &st).unwrap();
+
+    // /zragy-off preserves last_preview_media.
+    let _ = handle_pre_invocation(
+        &base,
+        r#"{"conversationId":"prev-sess","invocationNum":0,"lastUserInput":"/zragy-off"}"#,
+    );
+    let after_off = load_relay(&base, "prev-sess", "auto-best");
+    assert_eq!(after_off.last_preview_media.len(), 2);
+
+    // /zragy-save 1 routes image to ZRAGY_MEDIA_DIR.
+    let save1 = handle_pre_invocation(
+        &base,
+        r#"{"conversationId":"prev-sess","invocationNum":0,"lastUserInput":"/zragy-save 1"}"#,
+    );
+    assert!(save1.contains("Disimpan ke Galeri"));
+    assert!(pics.join("zragy-img-test.png").is_file());
+    assert!(!vids.join("zragy-img-test.png").exists());
+
+    // /zragy save 2 routes video to ZRAGY_VIDEO_DIR.
+    let save2 = handle_pre_invocation(
+        &base,
+        r#"{"conversationId":"prev-sess","invocationNum":0,"lastUserInput":"/zragy save 2"}"#,
+    );
+    assert!(save2.contains("Disimpan ke Galeri"));
+    assert!(vids.join("zragy-veo-test.mp4").is_file());
+    assert!(!pics.join("zragy-veo-test.mp4").exists());
+
+    // Duplicate save creates suffixed copy instead of overwriting.
+    let dup = save_preview_media_to_gallery(&after_off.last_preview_media, "1").unwrap();
+    assert_eq!(dup[0].0, "zragy-img-test-2.png");
+    assert!(pics.join("zragy-img-test-2.png").is_file());
+
+    // Missing file error.
+    let missing_err = save_preview_media_to_gallery(
+        &[cache.join("nope.png").to_string_lossy().to_string()],
+        "",
+    );
+    assert!(missing_err.is_err());
+
+    // /zragy-reset clears last_preview_media.
+    let _ = handle_pre_invocation(
+        &base,
+        r#"{"conversationId":"prev-sess","invocationNum":0,"lastUserInput":"/zragy-reset"}"#,
+    );
+    let after_reset = load_relay(&base, "prev-sess", "auto-best");
+    assert!(after_reset.last_preview_media.is_empty());
+
+    std::env::remove_var("ZRAGY_MEDIA_DIR");
+    std::env::remove_var("ZRAGY_VIDEO_DIR");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_hook_banana_direct_confirmation() {
+    let base = temp_dir("banana-direct");
+    let acc_dir = base.join("accounts");
+    fs::create_dir_all(&acc_dir).unwrap();
+    fs::write(
+        acc_dir.join("acc1.json"),
+        r#"{"id":"acc1","email":"u@gmail.com","cookie":"__Secure-1PSID=FAKE_TEST_COOKIE_123456","available_models":[]}"#,
+    )
+    .unwrap();
+    let out = handle_pre_invocation(
+        &base,
+        r#"{"conversationId":"banana1","invocationNum":0,"lastUserInput":"/zragy-banana"}"#,
+    );
+    assert!(out.contains("Nano Banana 3 ON (direct 0-token)"));
+    assert!(out.contains("/zragy save"));
+    assert!(out.contains("\"terminate\""));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_clean_reply_text_strips_agent_tags_and_collapses_blanks() {
+    let raw = "Ini hasilnya:\n\n\n\n\n\nhttp://googleusercontent.com/image_generation_content/0_14\n\n\n\n<StyleElicitation />\n<styleelicitation/>\n\n\nSelesai.";
+    let cleaned = clean_reply_text(raw);
+    assert!(!cleaned.contains("StyleElicitation"));
+    assert!(!cleaned.contains("styleelicitation"));
+    assert!(!cleaned.contains("image_generation_content"));
+    assert!(!cleaned.contains("\n\n\n"));
+    assert_eq!(cleaned, "Ini hasilnya:\n\nSelesai.");
+
+    let with_fence = "Contoh:\n```tsx\n<StyleElicitation />\n\n\nconst x = 1;\n```\n\n\n\n<StyleElicitation />\n\n\nAkhir.";
+    let cleaned_fence = clean_reply_text(with_fence);
+    assert!(cleaned_fence.contains("```tsx\n<StyleElicitation />\n\n\nconst x = 1;\n```"));
+    assert!(cleaned_fence.ends_with("```\n\nAkhir."));
+
+    let with_code_ref = "```python?code_reference&code_event_index=1\nprint(1)\n```";
+    assert_eq!(clean_reply_text(with_code_ref), "```python\nprint(1)\n```");
+}
+
+#[test]
+fn test_other_slash_commands_bypass_to_local() {
+    use zragy::hook_logic::is_other_slash_command;
+    use zragy::storage::save_relay;
+
+    for yes in [
+        "/compact",
+        "/plan buat fitur",
+        "/goal",
+        "/schedule",
+        "/grill-me",
+        "/plugin",
+    ] {
+        assert!(is_other_slash_command(yes), "expected bypass for {}", yes);
+    }
+    for no in [
+        "/zragy",
+        "/zragy-neon",
+        "/zragy-off",
+        "/storage/emulated/0/a.txt",
+        "/",
+        "//comment",
+        "halo",
+    ] {
+        assert!(!is_other_slash_command(no), "expected non-bypass for {}", no);
+    }
+
+    let base = temp_dir("slash-bypass");
+    let acc_dir = base.join("accounts");
+    fs::create_dir_all(&acc_dir).unwrap();
+    fs::write(
+        acc_dir.join("acc1.json"),
+        r#"{"id":"acc1","email":"u@gmail.com","cookie":"__Secure-1PSID=FAKE_TEST_COOKIE_123456","available_models":[]}"#,
+    )
+    .unwrap();
+
+    let mut st = load_relay(&base, "bypass-on", "neon");
+    st.relay_enabled = true;
+    st.gemini_conversation_id = "c_bypass".to_string();
+    save_relay(&base, &st).unwrap();
+
+    let out_compact = handle_pre_invocation(
+        &base,
+        r#"{"conversationId":"bypass-on","invocationNum":0,"lastUserInput":"/compact"}"#,
+    );
+    assert_eq!(out_compact, "{}");
+    let out_plan = handle_pre_invocation(
+        &base,
+        r#"{"conversationId":"bypass-on","invocationNum":0,"lastUserInput":"/plan review kode"}"#,
+    );
+    assert_eq!(out_plan, "{}");
+
+    // New chat with default_relay=true and /plan must bypass and keep relay OFF.
+    let mut cfg = load_config(&base);
+    cfg.default_relay = true;
+    save_config(&base, &cfg).unwrap();
+
+    let out_new = handle_pre_invocation(
+        &base,
+        r#"{"conversationId":"bypass-new","invocationNum":0,"initialNumSteps":1,"lastUserInput":"/plan cek kode"}"#,
+    );
+    assert_eq!(out_new, "{}");
+    let new_state = load_relay(&base, "bypass-new", "neon");
+    assert!(!new_state.relay_enabled);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_banana_default_media_prompt() {
+    use zragy::hook_logic::{DEFAULT_BANANA_MEDIA_PROMPT, DEFAULT_MEDIA_PROMPT};
+
+    assert!(!DEFAULT_BANANA_MEDIA_PROMPT.trim().is_empty());
+    assert_ne!(DEFAULT_BANANA_MEDIA_PROMPT, DEFAULT_MEDIA_PROMPT);
+    assert!(!DEFAULT_BANANA_MEDIA_PROMPT.contains("Analyze"));
+}
+
+#[test]
+fn test_guess_mime_type_extended_office_and_images() {
+    assert_eq!(guess_mime_type("legacy.doc"), "application/msword");
+    assert_eq!(guess_mime_type("LEGACY.DOC"), "application/msword");
+    assert_eq!(guess_mime_type("sheet.xls"), "application/vnd.ms-excel");
+    assert_eq!(guess_mime_type("SHEET.XLS"), "application/vnd.ms-excel");
+    assert_eq!(guess_mime_type("deck.ppt"), "application/vnd.ms-powerpoint");
+    assert_eq!(
+        guess_mime_type("macro.docm"),
+        "application/vnd.ms-word.document.macroEnabled.12"
+    );
+    assert_eq!(
+        guess_mime_type("macro.xlsm"),
+        "application/vnd.ms-excel.sheet.macroEnabled.12"
+    );
+    assert_eq!(
+        guess_mime_type("bin.xlsb"),
+        "application/vnd.ms-excel.sheet.binary.macroEnabled.12"
+    );
+    assert_eq!(
+        guess_mime_type("macro.pptm"),
+        "application/vnd.ms-powerpoint.presentation.macroEnabled.12"
+    );
+    assert_eq!(
+        guess_mime_type("notes.odt"),
+        "application/vnd.oasis.opendocument.text"
+    );
+    assert_eq!(
+        guess_mime_type("calc.ods"),
+        "application/vnd.oasis.opendocument.spreadsheet"
+    );
+    assert_eq!(
+        guess_mime_type("slides.odp"),
+        "application/vnd.oasis.opendocument.presentation"
+    );
+    assert_eq!(guess_mime_type("rich.rtf"), "application/rtf");
+    assert_eq!(guess_mime_type("data.tsv"), "text/plain");
+    assert_eq!(guess_mime_type("pic.bmp"), "image/bmp");
+    assert_eq!(guess_mime_type("iphone.heic"), "image/heic");
+    assert_eq!(guess_mime_type("iphone.heif"), "image/heif");
 }

@@ -67,6 +67,7 @@ pub struct RelayState {
     pub prior_synced: bool,
     pub explicit_off: bool,
     pub last_synced_step_index: u64,
+    pub last_preview_media: Vec<String>,
 }
 
 impl RelayState {
@@ -86,6 +87,7 @@ impl RelayState {
             prior_synced: false,
             explicit_off: false,
             last_synced_step_index: 0,
+            last_preview_media: Vec::new(),
         }
     }
 }
@@ -150,6 +152,140 @@ pub fn video_output_dir() -> PathBuf {
         .or_else(|_| env::var("USERPROFILE"))
         .unwrap_or_else(|_| ".".to_string());
     PathBuf::from(home).join("Movies").join("ZRagy")
+}
+
+pub fn preview_cache_dir(base: &Path) -> PathBuf {
+    base.join("cache").join("previews")
+}
+
+pub fn prune_preview_cache(dir: &Path, max_files: usize) {
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let meta = match fs::metadata(&path) {
+            Ok(m) if m.is_file() => m,
+            _ => continue,
+        };
+        let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+        files.push((mtime, path));
+    }
+    if files.len() <= max_files {
+        return;
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, old_path) in files.into_iter().skip(max_files) {
+        let _ = fs::remove_file(old_path);
+    }
+}
+
+pub fn path_to_file_uri(path: &str) -> String {
+    let norm = path.replace('\\', "/");
+    let with_root = if norm.len() >= 2
+        && norm.as_bytes()[0].is_ascii_alphabetic()
+        && norm.as_bytes()[1] == b':'
+    {
+        format!("/{}", norm)
+    } else if norm.starts_with('/') {
+        norm
+    } else {
+        format!("/{}", norm)
+    };
+    let mut encoded = String::with_capacity(with_root.len() + 16);
+    for ch in with_root.chars() {
+        match ch {
+            '%' => encoded.push_str("%25"),
+            ' ' => encoded.push_str("%20"),
+            '#' => encoded.push_str("%23"),
+            '?' => encoded.push_str("%3F"),
+            '(' => encoded.push_str("%28"),
+            ')' => encoded.push_str("%29"),
+            '[' => encoded.push_str("%5B"),
+            ']' => encoded.push_str("%5D"),
+            _ => encoded.push(ch),
+        }
+    }
+    format!("file://{}", encoded)
+}
+
+pub fn save_preview_media_to_gallery(
+    paths: &[String],
+    selector: &str,
+) -> Result<Vec<(String, String)>, String> {
+    if paths.is_empty() {
+        return Err("Belum ada preview gambar atau video di chat ini untuk disimpan.".to_string());
+    }
+    let trimmed = selector.trim();
+    let selected: Vec<&String> = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
+        paths.iter().collect()
+    } else {
+        let n = trimmed.parse::<usize>().map_err(|_| {
+            format!(
+                "Nomor tidak valid. Gunakan /zragy save atau /zragy save 1..{}.",
+                paths.len()
+            )
+        })?;
+        if n == 0 || n > paths.len() {
+            return Err(format!(
+                "Nomor tidak valid. Gunakan /zragy save atau /zragy save 1..{}.",
+                paths.len()
+            ));
+        }
+        vec![&paths[n - 1]]
+    };
+
+    let mut saved = Vec::new();
+    for src_str in selected {
+        let src = Path::new(src_str);
+        if !src.is_file() {
+            return Err(format!(
+                "File preview sudah tidak ada di cache (kedaluwarsa): {}",
+                src_str
+            ));
+        }
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let dest_dir = if matches!(ext.as_str(), "mp4" | "mov" | "webm" | "mkv") {
+            video_output_dir()
+        } else {
+            media_output_dir()
+        };
+        fs::create_dir_all(&dest_dir)
+            .map_err(|e| format!("Gagal membuat folder {:?}: {}", dest_dir, e))?;
+
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("zragy-media");
+        let base_name = if ext.is_empty() {
+            stem.to_string()
+        } else {
+            format!("{}.{}", stem, ext)
+        };
+        let mut dest_path = dest_dir.join(&base_name);
+        let mut final_name = base_name;
+        let mut suffix = 2usize;
+        while dest_path.exists() {
+            final_name = if ext.is_empty() {
+                format!("{}-{}", stem, suffix)
+            } else {
+                format!("{}-{}.{}", stem, suffix, ext)
+            };
+            dest_path = dest_dir.join(&final_name);
+            suffix += 1;
+        }
+        fs::copy(src, &dest_path)
+            .map_err(|e| format!("Gagal menyalin {:?} ke {:?}: {}", src, dest_path, e))?;
+        saved.push((final_name, dest_path.to_string_lossy().to_string()));
+    }
+    Ok(saved)
 }
 
 pub fn ensure_dir_0700(dir: &Path) -> Result<(), String> {
@@ -592,6 +728,16 @@ pub fn load_relay(base: &Path, session_key: &str, default_model: &str) -> RelayS
             .get("last_synced_step_index")
             .and_then(|x| x.as_u64())
             .unwrap_or(0),
+        last_preview_media: v
+            .get("last_preview_media")
+            .and_then(|x| x.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str().map(|s| s.to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -622,6 +768,16 @@ pub fn save_relay(base: &Path, state: &RelayState) -> Result<(), String> {
         (
             "last_synced_step_index",
             JsonValue::Number(state.last_synced_step_index as f64),
+        ),
+        (
+            "last_preview_media",
+            JsonValue::Array(
+                state
+                    .last_preview_media
+                    .iter()
+                    .map(|p| JsonValue::String(p.clone()))
+                    .collect(),
+            ),
         ),
     ]);
     let path = relays_dir(base).join(format!("{}.json", sanitize_session_key(&state.session_key)));
@@ -684,6 +840,7 @@ const RESERVED_MODEL_SLUGS: &[&str] = &[
     "reset",
     "login",
     "logout",
+    "save",
     "setup",
     "banana",
     "nano-banana",

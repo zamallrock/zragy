@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.3.2--zr-6D28D9" alt="v1.3.2-zr">
+  <img src="https://img.shields.io/badge/version-1.3.3--zr-6D28D9" alt="v1.3.3-zr">
   <img src="https://img.shields.io/badge/Desktop%20%2B%20Android-compatible-0E7490" alt="Desktop and Android">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-FBBF24" alt="Apache 2.0 License"></a>
 </p>
@@ -104,8 +104,8 @@ Advanced fallback: tap **Advanced: Import cookies.txt** in Settings.
 | :--- | :--- |
 | **Direct 0-Token Relay & 1-to-1 Binding** | Answers normal text chats directly inside `zragy-hook` (`0` Antigravity tokens) via `/agent` (with `/app` fallback), bound 1-to-1 to a Gemini Web `c_xxx` thread with `last_synced_step_index` delta sync, UTF-8-safe head+tail truncation, and Hybrid Auto-Handoff (`@local` fast-path + AI `[[ZRAGY_HANDOFF_LOCAL]]`). |
 | **100% Dynamic Model Slash Commands** | Automatically generates `/zragy-<slug>` slash skills from the currently active account's synced models (including Free, Pro, and Ultra models such as `carbon`, `deep-think`, `ultra`, and `auto`, plus localized model slugs) and removes stale ones on account switch. |
-| **Locked Nano Banana 3 Images** | `/zragy-banana` and MCP `zragy_generate_image` lock `FEATURE_MODE_IMAGE_GENERATION = 14` for image generation and image-to-image editing, downloading full-resolution PNG/JPEG outputs to `Pictures/ZRagy/`. |
-| **Locked Google Veo Videos** | `/zragy-veo` (alias `/zragy-video`) and MCP `zragy_generate_video` lock `FEATURE_MODE_VIDEO_GENERATION = 11` for text-to-video and image-to-video, polling until ready and downloading 720p H.264/AAC `.mp4` files to `Movies/ZRagy/`. |
+| **Locked Nano Banana 3 Images** | `/zragy-banana` and MCP `zragy_generate_image` lock `FEATURE_MODE_IMAGE_GENERATION = 14` for image generation and image-to-image editing, caching previews in `~/.config/zragy/cache/previews/` for inline chat display; run `/zragy save` to save to `Pictures/ZRagy/`. |
+| **Locked Google Veo Videos** | `/zragy-veo` (alias `/zragy-video`) and MCP `zragy_generate_video` lock `FEATURE_MODE_VIDEO_GENERATION = 11` for text-to-video and image-to-video, caching 720p H.264/AAC `.mp4` + thumbnail previews in `~/.config/zragy/cache/previews/`; run `/zragy save` to save to `Movies/ZRagy/`. |
 | **Multimodal Vision & File Upload** | Upload local images, screenshots, PDFs, code, and text files (up to 25 MB per file) through `push.clients6.google.com/upload/` using `files: [...]`. |
 | **Built-in Web Search Grounding** | Uses Gemini Web's native search grounding while cleaning internal placeholders (`[cite: ...]`, `lmdx_content`, `image_generation_content`, `generated_video_content`). |
 | **Gemini Web Chat History** | List, read, or bind existing Gemini Web conversations via MCP `zragy_history` or CLI `zragy history`. |
@@ -132,13 +132,15 @@ Advanced fallback: tap **Advanced: Import cookies.txt** in Settings.
 | `/zragy-login` | **Desktop only.** Sign in via an isolated browser window (or pass a `cookies.txt` path) and sync dynamic models. (Android uses Settings WebView.) |
 | `/zragy-logout` | **Desktop only.** Sign out the active account (or pass an email / `all`), clear its isolated browser profile, auto-switch to any remaining backup account, and resync dynamic models. (Android uses Settings WebView.) |
 | `/zragy-setup` | **Desktop Windows only.** Download `zragy-windows-x86_64.zip` and configure `hooks.json` / `mcp_config.json` to launch native `.exe` binaries directly (not needed on macOS, Linux, or Android). |
-| `/zragy-banana` | Lock the conversation to **Nano Banana 3** (`FEATURE_MODE_IMAGE_GENERATION = 14`) for image generation and editing. |
-| `/zragy-veo` | Lock the conversation to **Google Veo** (`FEATURE_MODE_VIDEO_GENERATION = 11`) for text-to-video and image-to-video. Alias: `/zragy-video`. |
+| `/zragy-banana` | Lock the conversation to **Nano Banana 3** (`FEATURE_MODE_IMAGE_GENERATION = 14`) for direct 0-token image generation and editing (inline preview; save to Gallery with `/zragy save`). |
+| `/zragy-veo` | Lock the conversation to **Google Veo** (`FEATURE_MODE_VIDEO_GENERATION = 11`) for text-to-video and image-to-video (inline poster + preview link; save to Gallery with `/zragy save`). Alias: `/zragy-video`. |
 | `/zragy-off` | Turn off relay immediately and return to the local Antigravity model (keeps Gemini Web binding intact). |
 | `/zragy-status` | Show relay ON/OFF state, `Direct 0-token` state, model, active account email, `Agent (/agent)` support, `Last transport`, daily local request count, binding state, and unsynced delta status (0 local tokens). |
 | `/zragy-reset` | Clear the bound Gemini Web conversation ID and advance `last_synced_step_index` to isolate the new session from pre-reset local context (0 local tokens). |
 
-**Fast-path bypass:** Prefix any message with `@local` (for example `@local fix this build error`) to send that single turn straight to Antigravity Local immediately while keeping ZRagy ON.
+**Utility shortcuts:**
+- `@local <prompt>` bypasses ZRagy for that single turn and runs straight on Antigravity Local while keeping ZRagy ON.
+- `/zragy save` (or `/zragy-save`, `/zragy save 1..N`, `/zragy save all`) saves the latest preview image(s) to `Pictures/ZRagy/` or video to `Movies/ZRagy/` with 0 Antigravity tokens.
 
 ### Dynamic Model Commands
 All model slash commands (`/zragy-<slug>`) are generated dynamically from the currently active account's `otAQ7b` model list:

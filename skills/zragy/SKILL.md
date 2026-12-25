@@ -7,8 +7,9 @@ description: Route chat, image generation, multimodal Vision/file analysis, web 
 
 - `/zragy` — Enable Gemini Web relay for this conversation using `auto-best`.
 - `/zragy-login` — Sign in to a Gemini Web account automatically on Desktop (opens an isolated Chromium/Chrome/Edge/Brave window, or pass a `cookies.txt` path as fallback).
-- `/zragy-banana` — Lock Gemini Web to **Nano Banana 3** (`FEATURE_MODE_IMAGE_GENERATION = 14`) for image generation and editing via MCP `zragy_generate_image`.
-- `/zragy-veo` (alias `/zragy-video`) — Lock Gemini Web to **Google Veo** (`FEATURE_MODE_VIDEO_GENERATION = 11`) for text-to-video and image-to-video generation via MCP `zragy_generate_video`.
+- `/zragy-banana` — Lock Gemini Web to **Nano Banana 3** (`FEATURE_MODE_IMAGE_GENERATION = 14`) for direct 0-token image generation and editing (preview-first; save via `/zragy save`).
+- `/zragy-veo` (alias `/zragy-video`) — Lock Gemini Web to **Google Veo** (`FEATURE_MODE_VIDEO_GENERATION = 11`) for text-to-video and image-to-video generation via MCP `zragy_generate_video` (preview-first; save via `/zragy save`).
+- `/zragy save` — Save the latest preview image(s) to `Pictures/ZRagy/` or video to `Movies/ZRagy/` (0 local tokens; supports `/zragy save 1..N` and `/zragy save all`).
 - `/zragy-<slug>` — Enable relay with a specific synced model (generated dynamically from the currently active account's models, including Free, Pro, and Ultra models such as `carbon`, `deep-think`, `ultra`, and localized model slugs).
 - `/zragy-off` — Turn off relay and return immediately to the local Antigravity model (keeps the bound Gemini Web conversation ID intact).
 - `/zragy status` — Show ON/OFF status, active account email, model, local daily request count, and binding state.
