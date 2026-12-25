@@ -529,6 +529,28 @@ pub fn ensure_fresh_account_cookie(base: &Path, acc: &mut Account, force: bool) 
     false
 }
 
+pub fn fetch_app_session_meta(cookie: &str) -> Result<SessionMeta, ClientError> {
+    let require_csrf = !cookie.is_empty();
+    let (code, eff_url, html) = curl_request_meta(
+        "https://gemini.google.com/app",
+        cookie,
+        None,
+        None,
+        &[],
+        20,
+        None,
+        false,
+        true,
+        false,
+    )?;
+    if eff_url.contains("accounts.google.com") {
+        return Err(ClientError::AuthExpired(
+            "redirected to Google login".to_string(),
+        ));
+    }
+    parse_session_meta_from_html(code, &html, require_csrf)
+}
+
 pub fn fetch_session_meta(cookie: &str) -> Result<SessionMeta, ClientError> {
     let require_csrf = !cookie.is_empty();
     // Probe /agent first so accounts with Agent access automatically use GraphQL.
@@ -557,24 +579,7 @@ pub fn fetch_session_meta(cookie: &str) -> Result<SessionMeta, ClientError> {
         }
     }
 
-    let (code, eff_url, html) = curl_request_meta(
-        "https://gemini.google.com/app",
-        cookie,
-        None,
-        None,
-        &[],
-        20,
-        None,
-        false,
-        true,
-        false,
-    )?;
-    if eff_url.contains("accounts.google.com") {
-        return Err(ClientError::AuthExpired(
-            "redirected to Google login".to_string(),
-        ));
-    }
-    parse_session_meta_from_html(code, &html, require_csrf)
+    fetch_app_session_meta(cookie)
 }
 
 pub fn slugify(raw: &str) -> String {
@@ -836,9 +841,11 @@ pub fn send_chat(
             uploaded.push(upload_file(cookie, trimmed)?);
         }
     }
-    // Omit model header when locking Nano Banana or Veo so Gemini Web routes directly to the native engine.
+    // Omit model header when locking Nano Banana / Veo or sending media attachments on /app,
+    // because /agent-only model IDs (e.g. neon) stall on /app StreamGenerate with uploaded files.
     let effective_model_id = if feature_mode == Some(FEATURE_MODE_NANO_BANANA)
         || feature_mode == Some(FEATURE_MODE_VEO)
+        || !uploaded.is_empty()
     {
         ""
     } else {
@@ -872,6 +879,17 @@ pub fn send_chat(
                 feature_mode,
             )?
         }
+        Err(ClientError::Parse(_)) if !effective_model_id.is_empty() => send_chat_once(
+            cookie,
+            message,
+            "",
+            conv_id,
+            req_id,
+            resp_id,
+            context_prefix,
+            &uploaded,
+            feature_mode,
+        )?,
         other => other?,
     };
 
@@ -897,7 +915,7 @@ fn send_chat_once(
     uploaded: &[UploadedFile],
     feature_mode: Option<u32>,
 ) -> Result<ChatReply, ClientError> {
-    let meta = fetch_session_meta(cookie)?;
+    let meta = fetch_app_session_meta(cookie)?;
     let full_prompt = if context_prefix.trim().is_empty() {
         message.to_string()
     } else {
@@ -932,6 +950,11 @@ fn send_chat_once(
         url_encode(&f_req),
         url_encode(&meta.csrf_token)
     );
+    let stall_secs = if !uploaded.is_empty() || feature_mode.is_some() {
+        Some(60)
+    } else {
+        Some(45)
+    };
     let (_code, resp) = curl_request(
         &url,
         cookie,
@@ -939,7 +962,7 @@ fn send_chat_once(
         Some("application/x-www-form-urlencoded;charset=UTF-8"),
         &extra_headers,
         120,
-        Some(30),
+        stall_secs,
         true,
     )?;
     parse_stream_reply(&resp, conv_id, req_id, resp_id)

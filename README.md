@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.3.0--zr-6D28D9" alt="v1.3.0-zr">
+  <img src="https://img.shields.io/badge/version-1.3.1--zr-6D28D9" alt="v1.3.1-zr">
   <img src="https://img.shields.io/badge/Desktop%20%2B%20Android-compatible-0E7490" alt="Desktop and Android">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-FBBF24" alt="Apache 2.0 License"></a>
 </p>

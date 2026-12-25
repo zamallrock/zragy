@@ -1092,7 +1092,7 @@ fn test_package_version_matches_plugin_json() {
         .and_then(|v| v.as_str())
         .expect("plugin.json version");
     assert_eq!(env!("CARGO_PKG_VERSION"), plugin_ver);
-    assert_eq!(plugin_ver, "1.3.0-zr");
+    assert_eq!(plugin_ver, "1.3.1-zr");
 }
 
 #[test]
@@ -1603,11 +1603,15 @@ fn test_extract_latest_user_media_reads_only_latest_turn() {
     fs::write(&img1, b"fake-jpg").expect("write img1");
     fs::write(&img2, b"fake-png").expect("write img2");
     let transcript = dir.join("transcript.jsonl");
+    let img1_json =
+        zragy::json::JsonValue::String(img1.to_string_lossy().to_string()).to_json_string();
+    let img2_uri_json =
+        zragy::json::JsonValue::String(format!("file://{}", img2.to_string_lossy()))
+            .to_json_string();
     let lines = format!(
-        "{{\"step_index\":1,\"type\":\"USER_INPUT\",\"content\":\"first\",\"media\":[{{\"mime_type\":\"image/jpeg\",\"uri\":\"{}\"}}]}}\n\
-         {{\"step_index\":2,\"type\":\"USER_INPUT\",\"content\":\"second\",\"media\":[{{\"mime_type\":\"image/png\",\"uri\":\"file://{}\"}},{{\"uri\":\"/nonexistent/file.png\"}}]}}\n",
-        img1.to_string_lossy(),
-        img2.to_string_lossy()
+        "{{\"step_index\":1,\"type\":\"USER_INPUT\",\"content\":\"first\",\"media\":[{{\"mime_type\":\"image/jpeg\",\"uri\":{}}}]}}\n\
+         {{\"step_index\":2,\"type\":\"USER_INPUT\",\"content\":\"second\",\"media\":[{{\"mime_type\":\"image/png\",\"uri\":{}}},{{\"uri\":\"/nonexistent/file.png\"}}]}}\n",
+        img1_json, img2_uri_json
     );
     fs::write(&transcript, &lines).expect("write transcript");
     let found = extract_latest_user_media(&transcript.to_string_lossy());
@@ -1620,4 +1624,26 @@ fn test_extract_latest_user_media_reads_only_latest_turn() {
     fs::write(&transcript, &with_step3).expect("update transcript");
     assert!(extract_latest_user_media(&transcript.to_string_lossy()).is_empty());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_normalize_media_uri_handles_unix_and_windows() {
+    use zragy::hook_logic::normalize_media_uri;
+    assert_eq!(
+        normalize_media_uri("file:///data/user/0/img.jpg"),
+        "/data/user/0/img.jpg"
+    );
+    assert_eq!(
+        normalize_media_uri("file:///C:/Users/runner/img.png"),
+        "C:/Users/runner/img.png"
+    );
+    assert_eq!(
+        normalize_media_uri("file://C:\\Users\\runner\\img.png"),
+        "C:\\Users\\runner\\img.png"
+    );
+    assert_eq!(
+        normalize_media_uri("file://localhost/tmp/a.png"),
+        "/tmp/a.png"
+    );
+    assert_eq!(normalize_media_uri("  /tmp/a.png  "), "/tmp/a.png");
 }

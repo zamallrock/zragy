@@ -436,6 +436,19 @@ pub fn extract_transcript_context(
     extract_transcript_context_since(transcript_path, current_prompt, 0, max_turns, max_chars).0
 }
 
+pub fn normalize_media_uri(raw: &str) -> &str {
+    let s = raw.trim();
+    if let Some(rest) = s.strip_prefix("file://") {
+        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+        let b = rest.as_bytes();
+        if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+            return &rest[1..];
+        }
+        return rest.trim();
+    }
+    s
+}
+
 pub fn extract_latest_user_media(transcript_path: &str) -> Vec<String> {
     let tpath = transcript_path.trim();
     if tpath.is_empty() {
@@ -488,7 +501,7 @@ pub fn extract_latest_user_media(transcript_path: &str) -> Vec<String> {
                 if raw.is_empty() {
                     continue;
                 }
-                let cleaned = raw.strip_prefix("file://").unwrap_or(raw).trim();
+                let cleaned = normalize_media_uri(raw);
                 if !cleaned.is_empty()
                     && Path::new(cleaned).is_file()
                     && !out.iter().any(|existing: &String| existing == cleaned)
