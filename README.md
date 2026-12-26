@@ -22,6 +22,8 @@
 
 ## Why ZRagy?
 
+<img src="https://raw.githubusercontent.com/zamallrock/zragy/main/docs/images/mascot-smirk.webp?v=1.3.4-zr" alt="ZRagy Mascot" align="right" width="112" />
+
 - **Separate Gemini Web quota (`0` Antigravity tokens):** Gemini Web and Antigravity use completely separate quota pools. Daily chat, Q&A, web search grounding, and document/file discussions run directly on your Gemini Web quota via `zragy-hook` (`/agent` with `/app` fallback), preserving local Antigravity tokens for coding, builds, and tests (and continuing to work even when local Antigravity quota runs out).
 - **1-to-1 bound & 2-way synced conversations (with Auto-Handoff):** Every Antigravity chat binds 1-to-1 to a single Gemini Web conversation (`c_xxx`) with watermarked delta sync (`last_synced_step_index`). Both sides stay on the same thread: local coding tasks (`@local`, file paths, `git`, `cargo`, built-in slash commands, or casual edit requests) hand off to Antigravity Local without toggling `/zragy-off`, and the next normal message continues right back on the bound Gemini Web thread.
 - **Dynamic account models, file analysis & multi-account failover:** Syncs `/zragy-<model>` commands dynamically from your active Google account (Free, Pro, or Ultra), supports multimodal file uploads up to `25 MB` (images, PDFs, Word/Excel/PowerPoint/ODF/RTF, videos, code), and switches or fails over automatically across accounts on HTTP `429`.

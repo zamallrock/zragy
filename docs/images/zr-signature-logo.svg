@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>ZR Official Signature Monogram</title>
+  <defs>
+    <!-- Exact sampled colors from original zr-signature-logo.jpg (locked, never altered) -->
+    <!-- Hero Z diagonal: #9635DA -> #9332D7 -> #8724CD -->
+    <linearGradient id="zr_zdiag" x1="540" y1="381" x2="200" y2="730" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9635DA"/>
+      <stop offset="50%" stop-color="#9332D7"/>
+      <stop offset="100%" stop-color="#8724CD"/>
+    </linearGradient>
+    <!-- Z top bar & R bowl: #690AAE -> #6A0BAF -> #660AAB -> #5D0B9D -> #5A0898 -->
+    <linearGradient id="zr_top" x1="205" y1="294" x2="780" y2="570" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#690AAE"/>
+      <stop offset="40%" stop-color="#6A0BAF"/>
+      <stop offset="68%" stop-color="#660AAB"/>
+      <stop offset="86%" stop-color="#5D0B9D"/>
+      <stop offset="100%" stop-color="#5A0898"/>
+    </linearGradient>
+    <!-- R inner stem shadow fold: #580794 -> #4D0982 -> #460678 -->
+    <linearGradient id="zr_inner" x1="560" y1="483" x2="415" y2="638" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#580794"/>
+      <stop offset="55%" stop-color="#4D0982"/>
+      <stop offset="100%" stop-color="#460678"/>
+    </linearGradient>
+    <!-- R right leg: #8524C9 -> #7B1AC1 -> #7010B8 -->
+    <linearGradient id="zr_leg" x1="575" y1="554" x2="815" y2="730" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8524C9"/>
+      <stop offset="50%" stop-color="#7B1AC1"/>
+      <stop offset="100%" stop-color="#7010B8"/>
+    </linearGradient>
+    <!-- Subtle fold under R bowl onto right leg -->
+    <linearGradient id="zr_fold_leg" x1="585" y1="554" x2="645" y2="612" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#460678" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#460678" stop-opacity="0"/>
+    </linearGradient>
+    <!-- Z bottom bar: #690AAE -->
+    <linearGradient id="zr_zbot" x1="288" y1="684" x2="580" y2="684" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5E089E"/>
+      <stop offset="28%" stop-color="#690AAE"/>
+      <stop offset="100%" stop-color="#690AAE"/>
+    </linearGradient>
+  </defs>
+
+  <g transform="translate(512 512) scale(1.24) translate(-501.5 -512)">
+    <!-- 1. R right leg -->
+    <path d="M 544 554 L 672 554 L 830 730 L 700 730 Z" fill="url(#zr_leg)"/>
+    <path d="M 544 554 L 672 554 L 708 596 L 584 596 Z" fill="url(#zr_fold_leg)"/>
+
+    <!-- 2. Z top bar + R arch + R inner stem -->
+    <path d="M 205 294 L 658 294 A 138 138 0 0 1 658 570 L 552 570 L 497 642 L 380 642 L 506 483 L 651 483 A 51 51 0 0 0 651 381 L 261 381 Z" fill="url(#zr_top)"/>
+    <path d="M 506 483 L 580 483 L 552 570 L 497 642 L 380 642 Z" fill="url(#zr_inner)"/>
+
+    <!-- 3. Z bottom bar -->
+    <path d="M 288 730 L 362 638 L 580 638 L 580 730 Z" fill="url(#zr_zbot)"/>
+
+    <!-- 4. Z hero diagonal ribbon -->
+    <path d="M 445 381 L 564 381 L 292 730 L 173 730 Z" fill="url(#zr_zdiag)"/>
+  </g>
+</svg>

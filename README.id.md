@@ -22,6 +22,8 @@
 
 ## Mengapa ZRagy?
 
+<img src="https://raw.githubusercontent.com/zamallrock/zragy/main/docs/images/mascot-smirk.webp?v=1.3.4-zr" alt="ZRagy Mascot" align="right" width="112" />
+
 - **Kuota Gemini Web terpisah (`0` token Antigravity):** Gemini Web dan Antigravity memakai kumpulan kuota yang benar-benar terpisah. Chat harian, tanya jawab, pencarian web, dan diskusi dokumen/file berjalan langsung di kuota Gemini Web lewat `zragy-hook` (`/agent` dengan fallback `/app`), sehingga token Antigravity lokal tetap utuh untuk coding, build, dan tes (dan tetap jalan meski kuota Antigravity lokal habis).
 - **Percakapan terikat 1-ke-1 & tersinkron 2 arah (dengan Auto-Handoff):** Setiap chat Antigravity diikat 1-ke-1 ke satu percakapan Gemini Web (`c_xxx`) dengan sinkronisasi delta berpenanda (`last_synced_step_index`). Kedua sisi tetap berada di thread yang sama: tugas coding lokal (`@local`, path file, `git`, `cargo`, slash command bawaan, atau permintaan edit santai) diserahkan ke Antigravity Lokal tanpa perlu mematikan `/zragy-off`, lalu chat biasa berikutnya langsung lanjut di thread Gemini Web yang sama.
 - **Model dinamis sesuai akun, analisis file & failover multi-akun:** Menyinkronkan perintah `/zragy-<model>` secara dinamis dari akun Google aktif (Free, Pro, atau Ultra), mendukung upload file multimodal hingga `25 MB` (gambar, PDF, Word/Excel/PowerPoint/ODF/RTF, video, kode), serta pindah/failover otomatis antar akun saat HTTP `429`.
