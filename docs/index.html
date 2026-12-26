@@ -804,7 +804,7 @@
     <div class="container topbar-inner">
       <a class="brand" href="#top" aria-label="ZRagy Home">
         <img src="images/logo.png" alt="ZRagy">
-        <span class="ver-pill">v1.3.5-zr</span>
+        <span id="zragy-ver-pill" class="ver-pill">v1.3.5-zr</span>
       </a>
       <div class="nav-right">
         <div class="lang-toggle" role="group" aria-label="Language">
@@ -827,8 +827,8 @@
       <p class="hero-sub" data-en="Clean-room Pure Rust (std-only, zero external crates) plugin that routes daily chat, research, and file discussions to your separate Gemini Web quota while keeping each conversation bound 1-to-1 and synced two ways with Auto-Handoff." data-id="Plugin clean-room Pure Rust (std-only, tanpa crate eksternal) yang mengarahkan obrolan harian, riset, dan diskusi file ke kuota Gemini Web terpisah dengan percakapan terikat 1-ke-1 dan sinkron 2 arah lewat Auto-Handoff.">Clean-room Pure Rust (std-only, zero external crates) plugin that routes daily chat, research, and file discussions to your separate Gemini Web quota while keeping each conversation bound 1-to-1 and synced two ways with Auto-Handoff.</p>
 
       <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/zamallrock/zragy/releases/tag/v1.3.5-zr" target="_blank" rel="noopener" data-en="Download v1.3.5-zr (Desktop)" data-id="Unduh v1.3.5-zr (Desktop)">Download v1.3.5-zr (Desktop)</a>
-        <a class="btn btn-secondary" href="https://github.com/zamallrock/antigravity-android-zr-plugins" target="_blank" rel="noopener" data-en="Antigravity ZR (Android)" data-id="Antigravity ZR (Android)">Antigravity ZR (Android)</a>
+        <a id="zragy-dl-btn" class="btn btn-primary" href="https://github.com/zamallrock/zragy/releases/tag/v1.3.5-zr" target="_blank" rel="noopener" data-en="Download v1.3.5-zr (Desktop)" data-id="Unduh v1.3.5-zr (Desktop)">Download v1.3.5-zr (Desktop)</a>
+        <a class="btn btn-secondary" href="https://zamallrock.github.io/antigravity-android-zr/" target="_blank" rel="noopener" data-en="Antigravity ZR (Android)" data-id="Antigravity ZR (Android)">Antigravity ZR (Android)</a>
         <a class="btn btn-secondary" href="https://github.com/zamallrock/zragy" target="_blank" rel="noopener" data-en="View on GitHub" data-id="Lihat di GitHub">View on GitHub</a>
       </div>
 
@@ -983,7 +983,8 @@
         </span>
         <div class="footer-links">
           <a href="https://github.com/zamallrock/zragy" target="_blank" rel="noopener">zamallrock/zragy</a>
-          <a href="https://github.com/zamallrock/zragy/releases/tag/v1.3.5-zr" target="_blank" rel="noopener">Release v1.3.5-zr</a>
+          <a id="zragy-footer-rel" href="https://github.com/zamallrock/zragy/releases/tag/v1.3.5-zr" target="_blank" rel="noopener">Release v1.3.5-zr</a>
+          <a href="https://zamallrock.github.io/antigravity-android-zr/" target="_blank" rel="noopener">Antigravity ZR</a>
           <a href="https://github.com/zamallrock/antigravity-android-zr-plugins" target="_blank" rel="noopener">antigravity-android-zr-plugins</a>
         </div>
       </div>
@@ -999,14 +1000,33 @@
   <script>
     (function () {
       var langBtns = document.querySelectorAll('.lang-btn');
+      var liveRel = null;
+      function applyLiveRel() {
+        if (!liveRel) return;
+        var lang = document.documentElement.lang || 'en';
+        var pill = document.getElementById('zragy-ver-pill');
+        var dlBtn = document.getElementById('zragy-dl-btn');
+        var footRel = document.getElementById('zragy-footer-rel');
+        if (pill) pill.textContent = liveRel.tag;
+        if (dlBtn) {
+          dlBtn.href = liveRel.url;
+          dlBtn.textContent = (lang === 'id' ? 'Unduh ' : 'Download ') + liveRel.tag + ' (Desktop)';
+        }
+        if (footRel) {
+          footRel.href = liveRel.url;
+          footRel.textContent = 'Release ' + liveRel.tag;
+        }
+      }
       function setLang(lang) {
         document.documentElement.lang = lang;
         langBtns.forEach(function (b) {
           b.classList.toggle('active', b.dataset.lang === lang);
         });
         document.querySelectorAll('[data-' + lang + ']').forEach(function (el) {
+          if (liveRel && el.id === 'zragy-dl-btn') return;
           el.innerHTML = el.getAttribute('data-' + lang);
         });
+        applyLiveRel();
       }
       langBtns.forEach(function (b) {
         b.addEventListener('click', function () { setLang(b.dataset.lang); });
@@ -1035,6 +1055,31 @@
           }
         });
       });
+
+      if (window.fetch) {
+        var ctrl = window.AbortController ? new AbortController() : null;
+        var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 6000) : null;
+        fetch('https://api.github.com/repos/zamallrock/zragy/releases/latest', {
+          headers: { Accept: 'application/vnd.github+json' },
+          signal: ctrl ? ctrl.signal : undefined
+        })
+          .then(function (res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.json();
+          })
+          .then(function (data) {
+            if (timer) clearTimeout(timer);
+            var tag = data && typeof data.tag_name === 'string' ? data.tag_name.trim() : '';
+            var url = data && typeof data.html_url === 'string' ? data.html_url.trim() : '';
+            if (!/^v[0-9]+\.[0-9]+\.[0-9]+[-A-Za-z0-9.]*$/.test(tag)) return;
+            if (!/^https:\/\/github\.com\/zamallrock\/zragy\/releases\//.test(url)) return;
+            liveRel = { tag: tag, url: url };
+            applyLiveRel();
+          })
+          .catch(function () {
+            if (timer) clearTimeout(timer);
+          });
+      }
     })();
   </script>
 </body>
