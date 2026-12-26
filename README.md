@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.3.3--zr-6D28D9" alt="v1.3.3-zr">
+  <img src="https://img.shields.io/badge/version-1.3.4--zr-6D28D9" alt="v1.3.4-zr">
   <img src="https://img.shields.io/badge/Desktop%20%2B%20Android-compatible-0E7490" alt="Desktop and Android">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-FBBF24" alt="Apache 2.0 License"></a>
 </p>
@@ -26,6 +26,17 @@
 - **1-to-1 bound & 2-way synced conversations (with Auto-Handoff):** Every Antigravity chat binds 1-to-1 to a single Gemini Web conversation (`c_xxx`) with watermarked delta sync (`last_synced_step_index`). Both sides stay on the same thread: local coding tasks (`@local`, file paths, `git`, `cargo`, built-in slash commands, or casual edit requests) hand off to Antigravity Local without toggling `/zragy-off`, and the next normal message continues right back on the bound Gemini Web thread.
 - **Dynamic account models, file analysis & multi-account failover:** Syncs `/zragy-<model>` commands dynamically from your active Google account (Free, Pro, or Ultra), supports multimodal file uploads up to `25 MB` (images, PDFs, Word/Excel/PowerPoint/ODF/RTF, videos, code), and switches or fails over automatically across accounts on HTTP `429`.
 - **Clean-room Pure Rust (`std`-only):** Three small stripped native binaries (`zragy`, `zragy-hook`, `zragy-mcp`) built strictly with the Rust standard library and zero external crates.
+
+<details>
+<summary><strong>Proof from Antigravity engine log (0 Antigravity tokens on direct ZRagy turns)</strong></summary>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/zamallrock/zragy/main/docs/images/zero-token-proof.png?v=1.3.4-zr" alt="Antigravity transcript.jsonl proof: 0 Antigravity tokens on direct ZRagy turns vs Local Auto-Handoff" width="100%" />
+</p>
+
+- **Direct ZRagy turns (`0` Antigravity tokens):** `zragy-hook` runs on `PreInvocation`, sends the prompt straight to Gemini Web, injects the reply via `metadata.user_markdown`, and returns `"terminationBehavior": "terminate"` before Antigravity invokes its LLM (`model: null`, no `PLANNER_RESPONSE`).
+- **When local tokens are used:** Only on `@local` / Auto-Handoff turns (file edits, `git`, terminal) where `terminate` is `false`, or `/zragy-veo` (lightweight `flash_lite` MCP bridge). The next normal chat turn returns immediately to `0` Antigravity tokens.
+</details>
 
 ## Install & Login
 

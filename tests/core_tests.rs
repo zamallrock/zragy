@@ -1092,7 +1092,7 @@ fn test_package_version_matches_plugin_json() {
         .and_then(|v| v.as_str())
         .expect("plugin.json version");
     assert_eq!(env!("CARGO_PKG_VERSION"), plugin_ver);
-    assert_eq!(plugin_ver, "1.3.3-zr");
+    assert_eq!(plugin_ver, "1.3.4-zr");
 }
 
 #[test]

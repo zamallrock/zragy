@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.3.3--zr-6D28D9" alt="v1.3.3-zr">
+  <img src="https://img.shields.io/badge/version-1.3.4--zr-6D28D9" alt="v1.3.4-zr">
   <img src="https://img.shields.io/badge/Desktop%20%2B%20Android-compatible-0E7490" alt="Desktop and Android">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-FBBF24" alt="Apache 2.0 License"></a>
 </p>
@@ -26,6 +26,17 @@
 - **Percakapan terikat 1-ke-1 & tersinkron 2 arah (dengan Auto-Handoff):** Setiap chat Antigravity diikat 1-ke-1 ke satu percakapan Gemini Web (`c_xxx`) dengan sinkronisasi delta berpenanda (`last_synced_step_index`). Kedua sisi tetap berada di thread yang sama: tugas coding lokal (`@local`, path file, `git`, `cargo`, slash command bawaan, atau permintaan edit santai) diserahkan ke Antigravity Lokal tanpa perlu mematikan `/zragy-off`, lalu chat biasa berikutnya langsung lanjut di thread Gemini Web yang sama.
 - **Model dinamis sesuai akun, analisis file & failover multi-akun:** Menyinkronkan perintah `/zragy-<model>` secara dinamis dari akun Google aktif (Free, Pro, atau Ultra), mendukung upload file multimodal hingga `25 MB` (gambar, PDF, Word/Excel/PowerPoint/ODF/RTF, video, kode), serta pindah/failover otomatis antar akun saat HTTP `429`.
 - **Clean-room Pure Rust (`std`-only):** Tiga binary native kecil hasil strip (`zragy`, `zragy-hook`, `zragy-mcp`) yang dibangun murni dengan standard library Rust tanpa crate eksternal.
+
+<details>
+<summary><strong>Bukti log engine Antigravity (0 token Antigravity pada chat biasa ZRagy)</strong></summary>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/zamallrock/zragy/main/docs/images/zero-token-proof.png?v=1.3.4-zr" alt="Bukti log transcript.jsonl Antigravity: 0 token Antigravity pada chat biasa ZRagy vs Auto-Handoff Lokal" width="100%" />
+</p>
+
+- **Chat biasa ZRagy (`0` token Antigravity):** `zragy-hook` berjalan di fase `PreInvocation`, mengirim pesan langsung ke Gemini Web, menyuntikkan balasan lewat `metadata.user_markdown`, lalu mengembalikan `"terminationBehavior": "terminate"` sebelum LLM Antigravity dipanggil (`model: null`, tanpa `PLANNER_RESPONSE`).
+- **Kapan token lokal tetap terpakai:** Hanya saat `@local` / Auto-Handoff (edit file, `git`, terminal) ketika `terminate` bernilai `false`, atau `/zragy-veo` (jembatan ringan `flash_lite` MCP). Pesan obrolan biasa berikutnya langsung kembali ke `0` token Antigravity.
+</details>
 
 ## Instalasi & Login
 
