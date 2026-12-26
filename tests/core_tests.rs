@@ -1092,7 +1092,7 @@ fn test_package_version_matches_plugin_json() {
         .and_then(|v| v.as_str())
         .expect("plugin.json version");
     assert_eq!(env!("CARGO_PKG_VERSION"), plugin_ver);
-    assert_eq!(plugin_ver, "1.3.4-zr");
+    assert_eq!(plugin_ver, "1.3.5-zr");
 }
 
 #[test]
@@ -2250,4 +2250,73 @@ fn test_desktop_packaging_and_launcher_hardening() {
     assert!(release_yml.contains("UTF8Encoding]::new($false)"));
     assert!(release_yml.contains("scripts/zragy-setup.cmd"));
     assert!(release_yml.contains("README.id.md"));
+}
+
+#[test]
+fn test_mcp_banana_and_veo_footer_formatting() {
+    use zragy::gemini_client::{GeneratedImage, VideoGenerationResult};
+    use zragy::mcp::{
+        format_banana_mcp_output, format_mcp_footer, format_veo_pending_output,
+        format_veo_poll_output,
+    };
+
+    let dir = temp_dir("mcp-media-footers");
+    let img_path = dir.join("banana-preview.png");
+    let mp4_path = dir.join("veo-preview.mp4");
+    let thumb_path = dir.join("veo-thumb.jpg");
+    fs::write(&img_path, b"png").expect("write dummy png");
+    fs::write(&mp4_path, b"mp4bytes").expect("write dummy mp4");
+    fs::write(&thumb_path, b"jpg").expect("write dummy jpg");
+
+    let banana_footer = format_mcp_footer("banana");
+    let veo_footer = format_mcp_footer("veo");
+    assert_eq!(banana_footer, "\n\n> [ZRagy | banana | mcp]");
+    assert_eq!(veo_footer, "\n\n> [ZRagy | veo | mcp]");
+    assert!(!banana_footer.contains("0 Antigravity tokens"));
+    assert!(!veo_footer.contains("0 Antigravity tokens"));
+
+    let images = vec![GeneratedImage {
+        url: "https://example.invalid/img.png".to_string(),
+        alt: "Preview".to_string(),
+        saved_path: Some(img_path.to_string_lossy().to_string()),
+    }];
+    let banana_out = format_banana_mcp_output("Gambar siap.", &images);
+    assert!(banana_out.contains("Gambar siap."));
+    assert!(banana_out.contains("![Gemini Preview 1](file:///"));
+    assert!(banana_out.contains("/zragy save"));
+    assert!(banana_out.ends_with("\n\n> [ZRagy | banana | mcp]"));
+
+    let banana_empty = format_banana_mcp_output("Tanpa preview.", &[]);
+    assert!(banana_empty.ends_with("\n\n> [ZRagy | banana | mcp]"));
+
+    let veo_pending = format_veo_pending_output("Video sedang diproses", "c_veo123");
+    assert!(veo_pending.contains("conversation_id: `c_veo123`"));
+    assert!(veo_pending.contains("status: `pending`"));
+    assert!(veo_pending.ends_with("\n\n> [ZRagy | veo | mcp]"));
+
+    let veo_done = format_veo_poll_output(&VideoGenerationResult {
+        conversation_id: "c_veo456".to_string(),
+        status: "done".to_string(),
+        message: "Video siap.".to_string(),
+        saved_path: Some(mp4_path.to_string_lossy().to_string()),
+        thumbnail_path: Some(thumb_path.to_string_lossy().to_string()),
+    });
+    assert!(veo_done.contains("![Veo Video Preview](file:///"));
+    assert!(veo_done.contains("Putar Preview Video"));
+    assert!(veo_done.contains("/zragy save"));
+    assert!(veo_done.contains("conversation_id: `c_veo456`"));
+    assert!(veo_done.ends_with("\n\n> [ZRagy | veo | mcp]"));
+
+    let veo_still_pending = format_veo_poll_output(&VideoGenerationResult {
+        conversation_id: "c_veo789".to_string(),
+        status: "pending".to_string(),
+        message: "Masih diproses.".to_string(),
+        saved_path: None,
+        thumbnail_path: None,
+    });
+    assert!(veo_still_pending.contains("status: `pending`"));
+    assert!(veo_still_pending.contains("conversation_id: `c_veo789`"));
+    assert!(veo_still_pending.ends_with("\n\n> [ZRagy | veo | mcp]"));
+
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -10,5 +10,5 @@
 - Do NOT use local `image-generator` or local `search_web` while ZRagy is active.
 - Pass `prior_context` only on the first turn of an unbound Gemini Web session (`sync: prior_context`), and pass a concise `local_context` delta only once when resuming after `/zragy-off` (`sync: local_context`).
 - If a ZRagy MCP call fails or times out, do NOT retry; return the error directly to the parent agent.
-- Generated images and Veo videos are cached in `~/.config/zragy/cache/previews/` (preview-first; NOT auto-saved to Gallery). Preserve inline `![...](file:///...)` preview markdown and clickable `file://` links returned by tools; users save to `Pictures/ZRagy/` or `Movies/ZRagy/` via `/zragy save`.
+- Generated images and Veo videos are cached in `~/.config/zragy/cache/previews/` (preview-first; NOT auto-saved to Gallery). Preserve inline `![...](file:///...)` preview markdown, clickable `file://` links, and the trailing `> [ZRagy | ...]` footer line returned by tools; users save to `Pictures/ZRagy/` or `Movies/ZRagy/` via `/zragy save`.
 - Never log, commit, or print cookie values from `$HOME/.config/zragy/accounts/`.

@@ -4,7 +4,7 @@ use crate::desktop_login::{desktop_browser_login, import_cookies_and_sync};
 use crate::gemini_client::{
     ensure_fresh_account_cookie, list_remote_chats, parse_feature_mode, pick_model,
     poll_and_download_video_to, read_remote_chat, send_chat_auto, start_video_generation,
-    sync_models, ClientError, FEATURE_MODE_NANO_BANANA,
+    sync_models, ClientError, GeneratedImage, VideoGenerationResult, FEATURE_MODE_NANO_BANANA,
 };
 use crate::hook_logic::format_preview_images_markdown;
 use crate::json::{obj, parse_json, JsonValue};
@@ -17,6 +17,55 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 const COOLDOWN_429_MS: u64 = 5 * 60 * 1000;
+
+pub fn format_mcp_footer(model: &str) -> String {
+    format!("\n\n> [ZRagy | {} | mcp]", model)
+}
+
+pub fn format_banana_mcp_output(reply_text: &str, images: &[GeneratedImage]) -> String {
+    let mut out_text = reply_text.to_string();
+    out_text.push_str(&format_preview_images_markdown(images));
+    out_text.push_str(&format_mcp_footer("banana"));
+    out_text
+}
+
+pub fn format_veo_pending_output(message: &str, conversation_id: &str) -> String {
+    format!(
+        "{}\n- conversation_id: `{}`\n- status: `pending`{}",
+        message,
+        conversation_id,
+        format_mcp_footer("veo")
+    )
+}
+
+pub fn format_veo_poll_output(res: &VideoGenerationResult) -> String {
+    if let Some(ref sp) = res.saved_path {
+        let mp4_uri = path_to_file_uri(sp);
+        let size_mb = std::fs::metadata(sp)
+            .map(|m| m.len() as f64 / (1024.0 * 1024.0))
+            .unwrap_or(0.0);
+        let mut out = res.message.clone();
+        if let Some(ref tp) = res.thumbnail_path {
+            let thumb_uri = path_to_file_uri(tp);
+            out.push_str(&format!("\n\n![Veo Video Preview]({})", thumb_uri));
+        }
+        out.push_str(&format!(
+            "\n\n- [Putar Preview Video ({:.2} MB)]({})\n> Simpan ke Galeri (`Movies/ZRagy`): ketik `/zragy save`\n- conversation_id: `{}`{}",
+            size_mb,
+            mp4_uri,
+            res.conversation_id,
+            format_mcp_footer("veo")
+        ));
+        return out;
+    }
+    format!(
+        "{}\n- status: `{}`\n- conversation_id: `{}`{}",
+        res.message,
+        res.status,
+        res.conversation_id,
+        format_mcp_footer("veo")
+    )
+}
 
 fn tool_def(name: &str, description: &str, properties: JsonValue, required: Vec<&str>) -> JsonValue {
     obj(vec![
@@ -737,8 +786,13 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                             relay.last_preview_media = new_previews;
                         }
                         let _ = save_relay(base, &relay);
-                        let mut out_text = reply.text;
-                        out_text.push_str(&format_preview_images_markdown(&reply.images));
+                        let out_text = if is_banana_tool {
+                            format_banana_mcp_output(&reply.text, &reply.images)
+                        } else {
+                            let mut out_text = reply.text;
+                            out_text.push_str(&format_preview_images_markdown(&reply.images));
+                            out_text
+                        };
                         return text_result(&out_text, false);
                     }
                     Err(ClientError::RateLimited429(msg)) => {
@@ -849,10 +903,7 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                             relay.dirty_since_off = false;
                             let _ = save_relay(base, &relay);
                             if wait_secs == 0 {
-                                let msg = format!(
-                                    "{}\n- conversation_id: `{}`\n- status: `pending`",
-                                    started.message, started.conversation_id
-                                );
+                                let msg = format_veo_pending_output(&started.message, &started.conversation_id);
                                 return text_result(&msg, false);
                             }
                             started.conversation_id
@@ -877,25 +928,10 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                         if let Some(ref sp) = res.saved_path {
                             relay.last_preview_media = vec![sp.clone()];
                             let _ = save_relay(base, &relay);
-                            let mp4_uri = path_to_file_uri(sp);
-                            let size_mb = std::fs::metadata(sp)
-                                .map(|m| m.len() as f64 / (1024.0 * 1024.0))
-                                .unwrap_or(0.0);
-                            let mut out = res.message.clone();
-                            if let Some(ref tp) = res.thumbnail_path {
-                                let thumb_uri = path_to_file_uri(tp);
-                                out.push_str(&format!("\n\n![Veo Video Preview]({})", thumb_uri));
-                            }
-                            out.push_str(&format!(
-                                "\n\n- [Putar Preview Video ({:.2} MB)]({})\n> Simpan ke Galeri (`Movies/ZRagy`): ketik `/zragy save`\n- conversation_id: `{}`",
-                                size_mb, mp4_uri, res.conversation_id
-                            ));
+                            let out = format_veo_poll_output(&res);
                             return text_result(&out, false);
                         }
-                        let out = format!(
-                            "{}\n- status: `{}`\n- conversation_id: `{}`",
-                            res.message, res.status, res.conversation_id
-                        );
+                        let out = format_veo_poll_output(&res);
                         return text_result(&out, res.status == "failed");
                     }
                     Err(ClientError::RateLimited429(msg)) => {

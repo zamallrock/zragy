@@ -25,7 +25,7 @@
 
 ## Mengapa ZRagy?
 
-<img src="https://raw.githubusercontent.com/zamallrock/zragy/main/docs/images/mascot-smirk.webp?v=1.3.4-zr" alt="ZRagy Mascot" align="right" width="112" />
+<img src="https://raw.githubusercontent.com/zamallrock/zragy/main/docs/images/mascot-smirk.webp?v=1.3.5-zr" alt="ZRagy Mascot" align="right" width="112" />
 
 - **Kuota Gemini Web terpisah (`0` token Antigravity):** Gemini Web dan Antigravity memakai kumpulan kuota yang benar-benar terpisah. Chat harian, tanya jawab, pencarian web, dan diskusi dokumen/file berjalan langsung di kuota Gemini Web lewat `zragy-hook` (`/agent` dengan fallback `/app`), sehingga token Antigravity lokal tetap utuh untuk coding, build, dan tes (dan tetap jalan meski kuota Antigravity lokal habis).
 - **Percakapan terikat 1-ke-1 & tersinkron 2 arah (dengan Auto-Handoff):** Setiap chat Antigravity diikat 1-ke-1 ke satu percakapan Gemini Web (`c_xxx`) dengan sinkronisasi delta berpenanda (`last_synced_step_index`). Kedua sisi tetap berada di thread yang sama: tugas coding lokal (`@local`, path file, `git`, `cargo`, slash command bawaan, atau permintaan edit santai) diserahkan ke Antigravity Lokal tanpa perlu mematikan `/zragy-off`, lalu chat biasa berikutnya langsung lanjut di thread Gemini Web yang sama.
@@ -36,7 +36,7 @@
 <summary><strong>Bukti log engine Antigravity (0 token Antigravity pada chat biasa ZRagy)</strong></summary>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/zamallrock/zragy/main/docs/images/zero-token-proof.png?v=1.3.4-zr" alt="Bukti log transcript.jsonl Antigravity: 0 token Antigravity pada chat biasa ZRagy vs Auto-Handoff Lokal" width="100%" />
+  <img src="https://raw.githubusercontent.com/zamallrock/zragy/main/docs/images/zero-token-proof.png?v=1.3.5-zr" alt="Bukti log transcript.jsonl Antigravity: 0 token Antigravity pada chat biasa ZRagy vs Auto-Handoff Lokal" width="100%" />
 </p>
 
 - **Chat biasa ZRagy (`0` token Antigravity):** `zragy-hook` berjalan di fase `PreInvocation`, mengirim pesan langsung ke Gemini Web, menyuntikkan balasan lewat `metadata.user_markdown`, lalu mengembalikan `"terminationBehavior": "terminate"` sebelum LLM Antigravity dipanggil (`model: null`, tanpa `PLANNER_RESPONSE`).
@@ -77,6 +77,7 @@ Aktifkan ZRagy sekali per chat dengan `/zragy` (auto-best) atau `/zragy-<model>`
 | Penanda Balasan di Chat | Eksekutor | Kuota Terpakai | Status Relay Sesudahnya |
 | :--- | :--- | :--- | :--- |
 | Diakhiri `> [ZRagy \| model \| /agent \| 0 Antigravity tokens]` | **Gemini Web** | Kuota Gemini Web (`0` token Antigravity) | Tetap **ON** |
+| Diakhiri `> [ZRagy \| banana \| mcp]` atau `> [ZRagy \| veo \| mcp]` | **Gemini Web (MCP)** | Kuota media Gemini Web + jembatan ringan `flash_lite` | Tetap **ON** |
 | Tanpa footer + tool lokal (`@local` / path file / Auto-Handoff) | **Antigravity Lokal** | Kuota Antigravity | Tetap **ON** (chat biasa berikutnya kembali ke Gemini Web) |
 | Tanpa footer setelah `/zragy-off` | **Antigravity Lokal** | Kuota Antigravity | **OFF** (tetap lokal sampai `/zragy` diaktifkan lagi) |
 
