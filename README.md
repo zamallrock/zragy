@@ -20,6 +20,7 @@
   <a href="https://zamallrock.github.io/zragy/"><img src="https://img.shields.io/badge/docs-GitHub%20Pages-690AAE?logo=githubpages&logoColor=white" alt="ZRagy Docs"></a>
   <a href="https://glama.ai/mcp/servers/zamallrock/zragy"><img src="https://glama.ai/mcp/servers/zamallrock/zragy/badges/score.svg" alt="Glama MCP Score"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-FBBF24" alt="Apache 2.0 License"></a>
+  <a href="https://www.tensorblock.co/mcp/servers/github-zamallrock-zragy-3c6e8f43"><img src="https://mcp-index.tensorblock.co/v1/servers/github-zamallrock-zragy-3c6e8f43/badge.svg" alt="Indexed on TensorBlock MCP Index"></a>
 </p>
 
 ---
