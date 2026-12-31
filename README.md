@@ -14,13 +14,10 @@
 
 <p align="center">
   <a href="https://github.com/zamallrock/zragy/releases/latest"><img src="https://img.shields.io/github/v/release/zamallrock/zragy?label=release&color=6D28D9" alt="Latest release"></a>
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-std--only-B7410E?logo=rust&logoColor=white" alt="Pure Rust (std-only)"></a>
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/dependencies-0%20crates-16A34A" alt="Zero external crates"></a>
-  <img src="https://img.shields.io/badge/Desktop%20%2B%20Android-compatible-0E7490" alt="Desktop and Android">
   <a href="https://zamallrock.github.io/zragy/"><img src="https://img.shields.io/badge/docs-GitHub%20Pages-690AAE?logo=githubpages&logoColor=white" alt="ZRagy Docs"></a>
   <a href="https://glama.ai/mcp/servers/zamallrock/zragy"><img src="https://glama.ai/mcp/servers/zamallrock/zragy/badges/score.svg" alt="Glama MCP Score"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-FBBF24" alt="Apache 2.0 License"></a>
   <a href="https://www.tensorblock.co/mcp/servers/github-zamallrock-zragy-3c6e8f43"><img src="https://mcp-index.tensorblock.co/v1/servers/github-zamallrock-zragy-3c6e8f43/badge.svg" alt="Indexed on TensorBlock MCP Index"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-FBBF24" alt="Apache 2.0 License"></a>
 </p>
 
 ---
@@ -29,10 +26,11 @@
 
 <img src="https://raw.githubusercontent.com/zamallrock/zragy/main/docs/images/mascot-smirk.webp" alt="ZRagy Mascot" align="right" width="112" />
 
-- **Separate Gemini Web quota (0 Antigravity tokens):** Gemini Web and Antigravity track separate quotas. Regular chat, Q&A, web lookups, and file discussions run directly through `zragy-hook` (`/agent` with `/app` fallback), so local Antigravity tokens stay free for edits, builds, and tests. It also keeps answering if your local quota hits zero.
-- **One thread on both sides, with Auto-Handoff:** Each Antigravity chat binds 1-to-1 to a Gemini Web thread (`c_xxx`) and syncs deltas using `last_synced_step_index`. Prompts that need local tools (`@local`, file paths, `git`, `cargo`, built-in slash commands, or edit requests) go straight to Antigravity Local without turning off `/zragy-off`. The next plain chat message returns to the same Gemini Web thread.
-- **Per-account models, files, and account switching:** `/zragy-<model>` commands sync dynamically from your active Google account (Free, Pro, or Ultra). File uploads accept images, PDFs, Office/ODF/RTF docs, video, and code up to `25 MB`. You can keep multiple personal accounts connected with optional HTTP `429` failover.
-- **Three small Rust binaries:** `zragy`, `zragy-hook`, and `zragy-mcp` compile strictly against `std` with no third-party crates.
+Gemini Web and Antigravity track separate quotas. Regular chat, Q&A, web lookups, and file discussions run directly through `zragy-hook` (`/agent` with `/app` fallback), keeping local Antigravity tokens (`0` spent on direct turns) free for edits, builds, and tests. Regular chat keeps answering even if your local quota hits zero.
+
+Each Antigravity chat binds 1-to-1 to a Gemini Web thread (`c_xxx`) and syncs deltas using `last_synced_step_index`. Prompts that need local tools (`@local`, file paths, `git`, `cargo`, built-in slash commands, or edit requests) go straight to Antigravity Local without turning off `/zragy-off`, and the next plain chat message returns to the same Gemini Web thread.
+
+`/zragy-<model>` commands sync dynamically from your active Google account (Free, Pro, or Ultra). File uploads accept images, PDFs, Office/ODF/RTF docs, video, and code up to `25 MB`, and you can keep multiple personal accounts connected with optional HTTP `429` failover. All three binaries (`zragy`, `zragy-hook`, and `zragy-mcp`) compile strictly against Rust `std` with no third-party crates.
 
 <details>
 <summary><strong>Proof from Antigravity engine log (0 Antigravity tokens on direct turns)</strong></summary>
@@ -47,7 +45,7 @@
 
 ## Install & Login
 
-The `PreInvocation` hook plugin is built specifically for Antigravity Desktop and Antigravity ZR (Android). If you use another MCP client (Claude Desktop, Cursor, Windsurf), skip to [Standalone MCP](#standalone-mcp-mcpservers) inside the Developer Reference below.
+The `PreInvocation` hook plugin is built specifically for Antigravity Desktop and Antigravity ZR (Android). If you use another MCP client (Claude Desktop, Cursor, Windsurf), skip to [Standalone MCP (`mcpServers`)](#standalone-mcp-mcpservers) below.
 
 ### Antigravity Desktop (macOS, Linux, Windows)
 
@@ -67,6 +65,23 @@ The Android ARM64 package is published in [antigravity-android-zr-plugins](https
 1. Open **Plugins > Marketplace > Built for Antigravity ZR** and tap **Add** on **ZRagy** (precompiled ARM64, no root, no extra downloads).
 2. Open **Settings > Application ZR > ZRagy (Gemini Web)** and tap **+ Add Gemini Web Account** to sign in with the built-in WebView (`0600` credential files, automatic model slash sync, optional `cookies.txt` import).
 3. Tap an account row to switch (green dot = active, optional HTTP `429` failover). Turn on **Auto-enable on new chats** if you want ZRagy active on fresh chats (`initialNumSteps <= 3`; `/zragy-off` overrides it).
+
+### Standalone MCP (`mcpServers`)
+
+Antigravity wires `mcp_config.json` automatically during `agy plugin install`. To use `zragy-mcp` from Claude Desktop, Cursor, Windsurf, or a custom stdio MCP host, sign in once with `zragy login` and point your config at the native binary (or a container built from the root `Dockerfile`):
+
+```json
+{
+  "mcpServers": {
+    "zragy": {
+      "command": "/path/to/zragy-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+Optional environment variables: `ZRAGY_HOME` (override `~/.config/zragy`), `ZRAGY_BROWSER` (custom Chromium binary for Desktop login), `ZRAGY_MEDIA_DIR` / `ZRAGY_VIDEO_DIR` (custom save folders), and `ZRAGY_HOOK_DIRECT=0` (turn off direct 0-token hook mode inside Antigravity).
 
 ## How Chat & Auto-Handoff Work
 
@@ -124,16 +139,23 @@ These only run when you explicitly invoke them:
 
 ## Security & Troubleshooting
 
-- **Outbound secret redaction:** Before syncing `prior_context` or `local_context` to Gemini Web, `zragy-hook` strips PEM private key blocks, prefixed tokens (`ghp_`, `AIza`, `ya29.`, `sk-`, `Bearer`), Google session cookies, and sensitive `key=value` pairs.
-- **Strict cross-account isolation:** Switching accounts (manually or via HTTP `429` failover) opens a fresh thread on the target account without carrying context or history from the previous account.
-- **Upload & download guards:** `upload_file` resolves symlinks and blocks sensitive Unix and Windows files (`.env*`, `.netrc`, `_netrc`, `.git-credentials`, `.npmrc`, `.pypirc`, `hosts.yml`, `cookies*`, `Login Data`, `Local State`, `NTUSER.DAT`, `keychain.db`, `.gemini/config/config.json`, `.docker/config.json`, `.cargo/credentials*`, `credentials*`, `secrets.*`, `service-account.json`, `token.json`, `.keystore`, `.jks`, `.p12`, `.pfx`, `.p8`, `.pem`, `.key`, `.ovpn`, `.pass`, `.kdbx`, plus `~/.config/zragy/`, `~/.ssh/`, and `~/.keys/`). Media downloads allow only verified `https://` Google hosts with HTTPS-only redirects (`max-redirs = 5`) and minimal cookies.
-- **Credentials & Gemini Web history:** Config directories use `0700` and files `0600` (atomic writes, symlink checks). Cookies go to `curl` only via stdin (`--config -`), and sessions refresh via `RotateCookies`. Prompts and files sent while ZRagy is active live in your Google account's Gemini Web history (`https://gemini.google.com/app`), so keep secrets out of prompts and never commit `~/.config/zragy/accounts/`. Read the [Disclaimer](#disclaimer) before use.
-- **Common fixes:**
-  - *Model slugs do not match the active account:* Run `zragy sync` or `zragy sync-skills` (or tap the account row in Android Settings).
-  - *Generic HTTP 200 error reply from Gemini Web:* ZRagy retries once automatically (routing image prompts to Nano Banana 3 without replacing your bound text thread, or falling back to `/app`).
-  - *Expired session or HTTP 403:* Sign in again via `/zragy-login` (Desktop) or WebView (Android), or run `zragy refresh-cookies`.
-  - *Veo job stays `pending`:* Run `zragy veo-fetch <conversation_id>` (or call `zragy_generate_video` with `conversation_id`).
-  - *Auto-enable fired on the wrong chat:* Run `/zragy-off` in that chat (sets `explicit_off = true`) or disable Auto-enable in Settings.
+### Security
+
+Before syncing `prior_context` or `local_context` to Gemini Web, `zragy-hook` strips PEM private key blocks, prefixed tokens (`ghp_`, `AIza`, `ya29.`, `sk-`, `Bearer`), Google session cookies, and sensitive `key=value` pairs. Switching accounts (manually or via HTTP `429` failover) opens a fresh thread on the target account without carrying context or history from the previous account.
+
+`upload_file` resolves symlinks and blocks sensitive Unix and Windows files (`.env*`, `.netrc`, `_netrc`, `.git-credentials`, `.npmrc`, `.pypirc`, `hosts.yml`, `cookies*`, `Login Data`, `Local State`, `NTUSER.DAT`, `keychain.db`, `.gemini/config/config.json`, `.docker/config.json`, `.cargo/credentials*`, `credentials*`, `secrets.*`, `service-account.json`, `token.json`, `.keystore`, `.jks`, `.p12`, `.pfx`, `.p8`, `.pem`, `.key`, `.ovpn`, `.pass`, `.kdbx`, plus `~/.config/zragy/`, `~/.ssh/`, and `~/.keys/`). Media downloads allow only verified `https://` Google hosts with HTTPS-only redirects (`max-redirs = 5`) and minimal cookies.
+
+Config directories use `0700` and files `0600` (atomic writes, symlink checks). Cookies go to `curl` only via stdin (`--config -`), and sessions refresh via `RotateCookies`. Prompts and files sent while ZRagy is active live in your Google account's Gemini Web history (`https://gemini.google.com/app`), so keep secrets out of prompts and never commit `~/.config/zragy/accounts/`. Read the [Disclaimer](#disclaimer) before use.
+
+### Common fixes
+
+| Symptom | Fix |
+| :--- | :--- |
+| Model slugs do not match the active account | Run `zragy sync` or `zragy sync-skills` (or tap the account row in Android Settings). |
+| Generic HTTP 200 error reply from Gemini Web | ZRagy retries once automatically (routing image prompts to Nano Banana 3 without replacing your bound text thread, or falling back to `/app`). |
+| Expired session or HTTP 403 | Sign in again via `/zragy-login` (Desktop) or WebView (Android), or run `zragy refresh-cookies`. |
+| Veo job stays `pending` | Run `zragy veo-fetch <conversation_id>` (or call `zragy_generate_video` with `conversation_id`). |
+| Auto-enable fired on the wrong chat | Run `/zragy-off` in that chat (sets `explicit_off = true`) or disable Auto-enable in Settings. |
 
 <details>
 <summary><strong>Developer Reference: Binaries, 9 MCP Tools, CLI & Build from Source</strong></summary>
@@ -159,23 +181,6 @@ These only run when you explicitly invoke them:
 | `zragy_task_status` | Inspect binding metadata for a standalone session key. |
 | `zragy_generate_image` | Optional Nano Banana 3 image generation/editing (`prompt`, `aspect_ratio`, `files`, `session_key`). |
 | `zragy_generate_video` | Optional Google Veo video generation (`prompt`, `files`, `conversation_id`, `wait_secs`). |
-
-### Standalone MCP (`mcpServers`)
-
-Antigravity wires `mcp_config.json` automatically during `agy plugin install`. To use `zragy-mcp` from Claude Desktop, Cursor, Windsurf, or a custom stdio MCP host, sign in once with `zragy login` and point your config at the native binary (or a container built from the root `Dockerfile`):
-
-```json
-{
-  "mcpServers": {
-    "zragy": {
-      "command": "/path/to/zragy-mcp",
-      "args": []
-    }
-  }
-}
-```
-
-Optional environment variables: `ZRAGY_HOME` (override `~/.config/zragy`), `ZRAGY_BROWSER` (custom Chromium binary for Desktop login), `ZRAGY_MEDIA_DIR` / `ZRAGY_VIDEO_DIR` (custom save folders), and `ZRAGY_HOOK_DIRECT=0` (turn off direct 0-token hook mode inside Antigravity).
 
 ### CLI Reference
 
