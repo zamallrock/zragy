@@ -86,9 +86,7 @@
 
     body {
       margin: 0;
-      background:
-        radial-gradient(840px 360px at 50% -140px, rgba(105, 10, 174, 0.24), transparent 70%),
-        var(--bg);
+      background: var(--bg);
       color: var(--text);
       font-family: var(--sans);
       line-height: 1.58;
@@ -219,9 +217,9 @@
       font-weight: 600;
       color: #e9d5ff;
       background: var(--purple-soft);
-      border: 1px solid rgba(150, 53, 218, 0.6);
-      padding: 2px 9px;
-      border-radius: 999px;
+      border: 1px solid var(--border-control);
+      padding: 2px 8px;
+      border-radius: 6px;
       white-space: nowrap;
     }
 
@@ -323,6 +321,67 @@
       transform: translateY(1px);
     }
 
+    .menu-btn {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      min-width: 64px;
+      padding: 0 12px;
+      border: 1px solid var(--border-control);
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 0.84rem;
+      font-weight: 650;
+      white-space: nowrap;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .menu-btn:hover {
+      border-color: var(--focus);
+      background: var(--purple-soft);
+    }
+
+    .mobile-nav {
+      border-top: 1px solid var(--border);
+      background: var(--surface-alt);
+      padding: 12px 24px 16px;
+    }
+
+    .mobile-nav[hidden] {
+      display: none;
+    }
+
+    .mobile-nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .mobile-nav-list a {
+      display: flex;
+      align-items: center;
+      min-height: 44px;
+      padding: 0 14px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.9rem;
+      font-weight: 600;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .mobile-nav-list a:hover {
+      border-color: var(--focus);
+      background: var(--purple-soft);
+    }
+
     /* Hero */
     .hero {
       position: relative;
@@ -344,13 +403,6 @@
       opacity: 0.2;
       -webkit-mask-image: radial-gradient(ellipse 70% 76% at 50% 42%, #000 40%, transparent 95%);
       mask-image: radial-gradient(ellipse 70% 76% at 50% 42%, #000 40%, transparent 95%);
-    }
-
-    .hero-platform {
-      margin: 0 0 14px;
-      font-family: var(--mono);
-      font-size: 0.82rem;
-      color: var(--dim);
     }
 
     h1 {
@@ -379,7 +431,15 @@
       flex-wrap: wrap;
       justify-content: center;
       gap: 10px;
-      margin-bottom: 36px;
+      margin-bottom: 18px;
+    }
+
+    .release-status {
+      margin: 0 auto 28px;
+      max-width: 680px;
+      font-size: 0.84rem;
+      color: var(--dim);
+      min-height: 1.4em;
     }
 
     .btn {
@@ -696,6 +756,8 @@
     .cmd-box pre {
       margin: 0;
       padding-top: 8px;
+      max-width: 100%;
+      overflow-x: auto;
       font-family: var(--mono);
       font-size: 0.84rem;
       line-height: 1.5;
@@ -969,6 +1031,9 @@
       .nav-links {
         display: none;
       }
+      .menu-btn {
+        display: inline-flex;
+      }
       .spec-strip {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
@@ -1034,6 +1099,8 @@
       }
       .cmd-box pre {
         padding-top: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
       .copy-btn {
         width: 100%;
@@ -1046,8 +1113,10 @@
         padding: 2px 6px;
       }
       .nav-gh {
-        padding: 0 10px;
-        font-size: 0.78rem;
+        display: none;
+      }
+      .mobile-nav {
+        padding: 12px 16px 16px;
       }
       .nav-right {
         gap: 6px;
@@ -1091,6 +1160,12 @@
       }
     }
 
+    @media (max-width: 350px) {
+      .ver-pill {
+        display: none;
+      }
+    }
+
     @media (max-width: 380px) {
       .spec-strip {
         grid-template-columns: 1fr;
@@ -1113,7 +1188,7 @@
     <div class="container topbar-inner">
       <a class="brand" href="#top" aria-label="ZRagy Home">
         <img src="images/logo.png" alt="ZRagy" width="512" height="229" fetchpriority="high">
-        <span id="zragy-ver-pill" class="ver-pill" hidden></span>
+        <span id="zragy-ver-pill" class="ver-pill" aria-busy="true">Latest</span>
       </a>
       <nav class="nav-links" aria-label="Page sections">
         <a href="#why" data-en="Why ZRagy" data-id="Kenapa ZRagy">Why ZRagy</a>
@@ -1128,22 +1203,34 @@
           <button class="lang-btn" type="button" data-lang="id" aria-pressed="false">ID</button>
         </div>
         <a class="nav-gh" href="https://github.com/zamallrock/zragy" target="_blank" rel="noopener">GitHub</a>
+        <button id="menu-btn" class="menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav" data-en="Menu" data-id="Menu">Menu</button>
       </div>
     </div>
+    <nav id="mobile-nav" class="mobile-nav" aria-label="Mobile navigation" hidden>
+      <ul class="mobile-nav-list">
+        <li><a href="#why" data-en="Why ZRagy" data-id="Kenapa ZRagy">Why ZRagy</a></li>
+        <li><a href="#workflow" data-en="Chat &amp; Handoff" data-id="Chat &amp; Handoff">Chat &amp; Handoff</a></li>
+        <li><a href="#install" data-en="Install &amp; MCP" data-id="Instalasi &amp; MCP">Install &amp; MCP</a></li>
+        <li><a href="#commands" data-en="Commands" data-id="Command">Commands</a></li>
+        <li><a href="#security" data-en="Security" data-id="Keamanan">Security</a></li>
+        <li><a href="#disclaimer" data-en="Disclaimer" data-id="Disclaimer">Disclaimer</a></li>
+        <li><a href="https://github.com/zamallrock/zragy" target="_blank" rel="noopener">GitHub Repository</a></li>
+      </ul>
+    </nav>
   </header>
 
   <main id="main-content" class="container">
     <section id="top" class="hero">
       <div class="hero-mascot" aria-hidden="true"></div>
-      <p class="hero-platform" data-en="Antigravity Desktop &middot; Antigravity ZR (Android) &middot; Standalone MCP" data-id="Antigravity Desktop &middot; Antigravity ZR (Android) &middot; MCP Mandiri">Antigravity Desktop &middot; Antigravity ZR (Android) &middot; Standalone MCP</p>
       <h1 data-en="Use Your Separate Gemini Web Quota in Antigravity with <span class='accent-text'>0 Local Tokens</span>" data-id="Pakai Kuota Gemini Web Terpisah di Antigravity dengan <span class='accent-text'>0 Token Lokal</span>">Use Your Separate Gemini Web Quota in Antigravity with <span class="accent-text">0 Local Tokens</span></h1>
-      <p class="hero-sub" data-en="Pure Rust (std-only, zero external crates) plugin and stdio MCP server. Run everyday chat, web lookups, and file discussions on Gemini Web while keeping each thread synced 1-to-1 with local coding." data-id="Plugin dan server MCP stdio Pure Rust (std-only, 0 crate eksternal). Jalankan chat harian, pencarian web, dan diskusi file lewat Gemini Web dengan satu thread yang tetap tersinkron ke coding lokal.">Pure Rust (std-only, zero external crates) plugin and stdio MCP server. Run everyday chat, web lookups, and file discussions on Gemini Web while keeping each thread synced 1-to-1 with local coding.</p>
+      <p class="hero-sub" data-en="Pure Rust (std-only, zero external crates) plugin and stdio MCP server for Antigravity Desktop, Antigravity ZR (Android), and standalone MCP clients. Run everyday chat, web lookups, and file discussions on Gemini Web while keeping each thread synced 1-to-1 with local coding." data-id="Plugin dan server MCP stdio Pure Rust (std-only, 0 crate eksternal) untuk Antigravity Desktop, Antigravity ZR (Android), dan klien MCP mandiri. Jalankan chat harian, pencarian web, dan diskusi file lewat Gemini Web dengan satu thread yang tetap tersinkron ke coding lokal.">Pure Rust (std-only, zero external crates) plugin and stdio MCP server for Antigravity Desktop, Antigravity ZR (Android), and standalone MCP clients. Run everyday chat, web lookups, and file discussions on Gemini Web while keeping each thread synced 1-to-1 with local coding.</p>
 
       <div class="cta-row">
         <a id="zragy-dl-btn" class="btn btn-primary" href="https://github.com/zamallrock/zragy/releases/latest" target="_blank" rel="noopener" data-en="Download Latest (Desktop)" data-id="Unduh Rilis Terbaru (Desktop)">Download Latest (Desktop)</a>
         <a class="btn btn-secondary" href="https://glama.ai/mcp/servers/zamallrock/zragy" target="_blank" rel="noopener" data-en="View on Glama MCP" data-id="Lihat di Glama MCP">View on Glama MCP</a>
         <a class="btn btn-secondary" href="https://zamallrock.github.io/antigravity-android-zr/" target="_blank" rel="noopener" data-en="Antigravity ZR (Android)" data-id="Antigravity ZR (Android)">Antigravity ZR (Android)</a>
       </div>
+      <p id="release-status" class="release-status" aria-live="polite" data-en="Checking latest GitHub Release..." data-id="Memeriksa rilis GitHub terbaru...">Checking latest GitHub Release...</p>
 
       <div class="spec-strip">
         <div class="spec-item">
@@ -1194,7 +1281,7 @@
         </article>
         <article class="pillar">
           <h3 data-en="Per-Account Models &amp; Multi-Account" data-id="Model Sesuai Akun &amp; Multi-Akun">Per-Account Models &amp; Multi-Account</h3>
-          <p data-en="Syncs <code>/zragy-&lt;model&gt;</code> commands from your active Google account (Free, Pro, or Ultra), uploads files up to 25 MB, and supports multiple personal accounts with optional HTTP 429 failover." data-id="Menyinkronkan command <code>/zragy-&lt;model&gt;</code> dari akun Google aktif kamu (Free, Pro, atau Ultra), dukung upload file hingga 25 MB, dan bisa simpan beberapa akun pribadi dengan fallback HTTP 429 opsional.">Syncs <code>/zragy-&lt;model&gt;</code> commands from your active Google account (Free, Pro, or Ultra), uploads files up to 25 MB, and supports multiple personal accounts with optional HTTP 429 failover.</p>
+          <p data-en="Syncs <code>/zragy-&amp;lt;model&amp;gt;</code> commands from your active Google account (Free, Pro, or Ultra), uploads files up to 25 MB, and supports multiple personal accounts with optional HTTP 429 failover." data-id="Menyinkronkan command <code>/zragy-&amp;lt;model&amp;gt;</code> dari akun Google aktif kamu (Free, Pro, atau Ultra), dukung upload file hingga 25 MB, dan bisa simpan beberapa akun pribadi dengan fallback HTTP 429 opsional.">Syncs <code>/zragy-&lt;model&gt;</code> commands from your active Google account (Free, Pro, or Ultra), uploads files up to 25 MB, and supports multiple personal accounts with optional HTTP 429 failover.</p>
         </article>
         <article class="pillar">
           <h3 data-en="Three Rust Binaries &amp; Standalone MCP" data-id="Tiga Binary Rust &amp; MCP Mandiri">Three Rust Binaries &amp; Standalone MCP</h3>
@@ -1206,7 +1293,7 @@
     <section id="workflow">
       <div class="section-head">
         <h2 class="section-title" data-en="How Chat &amp; Auto-Handoff Work" data-id="Cara Kerja Chat &amp; Auto-Handoff">How Chat &amp; Auto-Handoff Work</h2>
-        <p class="section-sub" data-en="Turn ZRagy on once per chat with /zragy or /zragy-&lt;model&gt;. Normal chat stays on Gemini Web; local coding tasks run on Antigravity Local automatically." data-id="Aktifkan ZRagy sekali per chat dengan /zragy atau /zragy-&lt;model&gt;. Chat biasa berjalan di Gemini Web; tugas coding lokal otomatis ditangani Antigravity Lokal.">Turn ZRagy on once per chat with /zragy or /zragy-&lt;model&gt;. Normal chat stays on Gemini Web; local coding tasks run on Antigravity Local automatically.</p>
+        <p class="section-sub" data-en="Turn ZRagy on once per chat with /zragy or /zragy-&amp;lt;model&amp;gt;. Normal chat stays on Gemini Web; local coding tasks run on Antigravity Local automatically." data-id="Aktifkan ZRagy sekali per chat dengan /zragy atau /zragy-&amp;lt;model&amp;gt;. Chat biasa berjalan di Gemini Web; tugas coding lokal otomatis ditangani Antigravity Lokal.">Turn ZRagy on once per chat with /zragy or /zragy-&lt;model&gt;. Normal chat stays on Gemini Web; local coding tasks run on Antigravity Local automatically.</p>
       </div>
 
       <div class="tabs" role="tablist" aria-label="Chat workflow preview">
@@ -1288,7 +1375,7 @@
         <ol class="step-list">
           <li data-en="<strong>/zragy-setup</strong> (Windows only): download <code>zragy-windows-x86_64.zip</code> and point hooks/MCP at the native <code>.exe</code> binaries, then restart Desktop. macOS and Linux bootstrap automatically via <code>scripts/zragy-run.sh</code>." data-id="<strong>/zragy-setup</strong> (khusus Windows): unduh <code>zragy-windows-x86_64.zip</code> lalu arahkan hook/MCP ke binary <code>.exe</code> langsung dan restart Desktop. macOS dan Linux otomatis bootstrap lewat <code>scripts/zragy-run.sh</code>."><strong>/zragy-setup</strong> (Windows only): download <code>zragy-windows-x86_64.zip</code> and point hooks/MCP at the native <code>.exe</code> binaries, then restart Desktop. macOS and Linux bootstrap automatically via <code>scripts/zragy-run.sh</code>.</li>
           <li data-en="<strong>/zragy-login</strong>: sign in inside an isolated per-account browser profile (loopback CDP, with <code>cookies.txt</code> fallback). Repeat to add more personal accounts (optional HTTP 429 failover)." data-id="<strong>/zragy-login</strong>: login di profil browser terisolasi per akun (loopback CDP, dengan fallback <code>cookies.txt</code>). Ulangi untuk menambah akun pribadi lain (fallback HTTP 429 opsional)."><strong>/zragy-login</strong>: sign in inside an isolated per-account browser profile (loopback CDP, with <code>cookies.txt</code> fallback). Repeat to add more personal accounts (optional HTTP 429 failover).</li>
-          <li data-en="<strong>/zragy-status</strong>, then <strong>/zragy</strong> or <code>/zragy-&lt;model&gt;</code>: confirm your synced models, then enable the relay once per chat (for example <code>/zragy-neon</code>)." data-id="<strong>/zragy-status</strong>, lalu <strong>/zragy</strong> atau <code>/zragy-&lt;model&gt;</code>: pastikan model sudah sinkron, lalu aktifkan relay sekali per chat (misalnya <code>/zragy-neon</code>)."><strong>/zragy-status</strong>, then <strong>/zragy</strong> or <code>/zragy-&lt;model&gt;</code>: confirm your synced models, then enable the relay once per chat (for example <code>/zragy-neon</code>).</li>
+          <li data-en="<strong>/zragy-status</strong>, then <strong>/zragy</strong> or <code>/zragy-&amp;lt;model&amp;gt;</code>: confirm your synced models, then enable the relay once per chat (for example <code>/zragy-neon</code>)." data-id="<strong>/zragy-status</strong>, lalu <strong>/zragy</strong> atau <code>/zragy-&amp;lt;model&amp;gt;</code>: pastikan model sudah sinkron, lalu aktifkan relay sekali per chat (misalnya <code>/zragy-neon</code>)."><strong>/zragy-status</strong>, then <strong>/zragy</strong> or <code>/zragy-&lt;model&gt;</code>: confirm your synced models, then enable the relay once per chat (for example <code>/zragy-neon</code>).</li>
         </ol>
       </div>
 
@@ -1457,6 +1544,7 @@
         <a class="social-link" href="https://www.tiktok.com/@zamallrock" target="_blank" rel="me noopener noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/></svg><span>TikTok</span></a>
         <a class="social-link" href="https://farcaster.xyz/zamallrock" target="_blank" rel="me noopener noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.24.24H5.76C2.5789.24 0 2.8188 0 6v12c0 3.1811 2.5789 5.76 5.76 5.76h12.48c3.1812 0 5.76-2.5789 5.76-5.76V6C24 2.8188 21.4212.24 18.24.24m.8155 17.1662v.504c.2868-.0256.5458.1905.5439.479v.5688h-5.1437v-.5688c-.0019-.2885.2576-.5047.5443-.479v-.504c0-.22.1525-.402.358-.458l-.0095-4.3645c-.1589-1.7366-1.6402-3.0979-3.4435-3.0979-1.8038 0-3.2846 1.3613-3.4435 3.0979l-.0096 4.3578c.2276.0424.5318.2083.5395.4648v.504c.2863-.0256.5457.1905.5438.479v.5688H4.3915v-.5688c-.0019-.2885.2575-.5047.5438-.479v-.504c0-.2529.2011-.4548.4536-.4724v-7.895h-.4905L4.2898 7.008l2.6405-.0005V5.0419h9.9495v1.9656h2.8219l-.6091 2.0314h-.4901v7.8949c.2519.0177.453.2195.453.4724"/></svg><span>Farcaster</span></a>
         <a class="social-link" href="https://x.com/zamallrock" target="_blank" rel="me noopener noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z"/></svg><span>X</span></a>
+        <a class="social-link" href="https://www.youtube.com/@zamallrockk" target="_blank" rel="me noopener noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg><span>YouTube</span></a>
       </div>
     </div>
   </footer>
@@ -1464,8 +1552,15 @@
   <script>
     (function () {
       var langBtns = document.querySelectorAll('.lang-btn');
+      var menuBtn = document.getElementById('menu-btn');
+      var mobileNav = document.getElementById('mobile-nav');
       var liveStatus = document.getElementById('live-status');
-      var liveRel = null;
+      var relState = {
+        mode: 'loading',
+        tag: '',
+        url: 'https://github.com/zamallrock/zragy/releases/latest',
+        date: ''
+      };
 
       function announce(msg) {
         if (!liveStatus) return;
@@ -1474,35 +1569,76 @@
       }
 
       function applyLiveRel() {
-        if (!liveRel) return;
         var lang = document.documentElement.lang || 'en';
+        var isId = lang === 'id';
         var pill = document.getElementById('zragy-ver-pill');
+        var statusEl = document.getElementById('release-status');
         var dlBtn = document.getElementById('zragy-dl-btn');
         var footRel = document.getElementById('zragy-footer-rel');
         var footBrand = document.getElementById('zragy-footer-brand');
-        if (pill) {
-          pill.textContent = liveRel.tag;
-          pill.hidden = false;
+
+        if (relState.mode === 'loaded' && relState.tag) {
+          if (pill) {
+            pill.textContent = relState.tag;
+            pill.setAttribute('aria-busy', 'false');
+          }
+          if (statusEl) {
+            var datePart = relState.date ? ' (' + relState.date + ')' : '';
+            statusEl.textContent = isId
+              ? 'Rilis terbaru: ' + relState.tag + datePart + ' dari GitHub Releases API.'
+              : 'Latest release: ' + relState.tag + datePart + ' from GitHub Releases API.';
+          }
+          if (dlBtn) {
+            dlBtn.href = relState.url;
+            dlBtn.textContent = (isId ? 'Unduh ' : 'Download ') + relState.tag + ' (Desktop)';
+          }
+          if (footRel) {
+            footRel.href = relState.url;
+            footRel.textContent = (isId ? 'Rilis ' : 'Release ') + relState.tag;
+          }
+          if (footBrand) {
+            footBrand.textContent = 'ZRagy ' + relState.tag + ' \u00b7 Apache License 2.0';
+          }
+          document.title = isId
+            ? 'ZRagy ' + relState.tag + ' | Kuota Gemini Web Terpisah (0 Token Lokal) & Server MCP'
+            : 'ZRagy ' + relState.tag + ' | Separate Gemini Web Quota (0 Local Tokens) & MCP Server';
+        } else if (relState.mode === 'fallback') {
+          if (pill) {
+            pill.textContent = isId ? 'Terbaru' : 'Latest';
+            pill.setAttribute('aria-busy', 'false');
+          }
+          if (statusEl) {
+            statusEl.textContent = isId
+              ? 'Tidak dapat menjangkau GitHub API. Tautan unduhan mengarah langsung ke releases/latest.'
+              : 'Could not reach GitHub API. Download links point directly to releases/latest.';
+          }
+          if (dlBtn) {
+            dlBtn.href = 'https://github.com/zamallrock/zragy/releases/latest';
+            dlBtn.textContent = isId ? 'Unduh Rilis Terbaru (Desktop)' : 'Download Latest (Desktop)';
+          }
+          if (footRel) {
+            footRel.href = 'https://github.com/zamallrock/zragy/releases/latest';
+            footRel.textContent = isId ? 'Rilis Terbaru' : 'Latest Release';
+          }
+          if (footBrand) {
+            footBrand.textContent = 'ZRagy \u00b7 Apache License 2.0';
+          }
+        } else {
+          if (pill) {
+            pill.textContent = isId ? 'Terbaru' : 'Latest';
+            pill.setAttribute('aria-busy', 'true');
+          }
+          if (statusEl) {
+            statusEl.textContent = isId
+              ? 'Memeriksa rilis GitHub terbaru...'
+              : 'Checking latest GitHub Release...';
+          }
         }
-        if (dlBtn) {
-          dlBtn.href = liveRel.url;
-          dlBtn.textContent = (lang === 'id' ? 'Unduh ' : 'Download ') + liveRel.tag + ' (Desktop)';
-        }
-        if (footRel) {
-          footRel.href = liveRel.url;
-          footRel.textContent = (lang === 'id' ? 'Rilis ' : 'Release ') + liveRel.tag;
-        }
-        if (footBrand) {
-          footBrand.textContent = 'ZRagy ' + liveRel.tag + ' \u00b7 Apache License 2.0';
-        }
-        document.title = lang === 'id'
-          ? 'ZRagy ' + liveRel.tag + ' | Kuota Gemini Web Terpisah (0 Token Lokal) & Server MCP'
-          : 'ZRagy ' + liveRel.tag + ' | Separate Gemini Web Quota (0 Local Tokens) & MCP Server';
       }
 
       function setLang(lang) {
         document.documentElement.lang = lang;
-        var verSuffix = (liveRel && liveRel.tag) ? (' ' + liveRel.tag) : '';
+        var verSuffix = (relState.mode === 'loaded' && relState.tag) ? (' ' + relState.tag) : '';
         document.title = lang === 'id'
           ? 'ZRagy' + verSuffix + ' | Kuota Gemini Web Terpisah (0 Token Lokal) & Server MCP'
           : 'ZRagy' + verSuffix + ' | Separate Gemini Web Quota (0 Local Tokens) & MCP Server';
@@ -1512,7 +1648,14 @@
           b.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
         });
         document.querySelectorAll('[data-' + lang + ']').forEach(function (el) {
-          if (liveRel && (el.id === 'zragy-dl-btn' || el.id === 'zragy-footer-rel')) return;
+          if (
+            el.id === 'zragy-ver-pill' ||
+            el.id === 'release-status' ||
+            el.id === 'zragy-dl-btn' ||
+            el.id === 'zragy-footer-rel'
+          ) {
+            return;
+          }
           el.innerHTML = el.getAttribute('data-' + lang);
         });
         document.querySelectorAll('[data-label-' + lang + ']').forEach(function (el) {
@@ -1524,6 +1667,38 @@
       langBtns.forEach(function (b) {
         b.addEventListener('click', function () { setLang(b.dataset.lang); });
       });
+
+      function setMenuOpen(open, returnFocus) {
+        if (!menuBtn || !mobileNav) return;
+        menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        mobileNav.hidden = !open;
+        if (!open && returnFocus) menuBtn.focus();
+      }
+
+      if (menuBtn && mobileNav) {
+        menuBtn.addEventListener('click', function () {
+          var expanded = menuBtn.getAttribute('aria-expanded') === 'true';
+          setMenuOpen(!expanded, false);
+        });
+        mobileNav.querySelectorAll('a').forEach(function (link) {
+          link.addEventListener('click', function () {
+            setMenuOpen(false, false);
+          });
+        });
+        document.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && !mobileNav.hidden) {
+            setMenuOpen(false, true);
+          }
+        });
+        if (window.matchMedia) {
+          var desktopMq = window.matchMedia('(min-width: 881px)');
+          var onDesktopChange = function (e) {
+            if (e.matches && !mobileNav.hidden) setMenuOpen(false, false);
+          };
+          if (desktopMq.addEventListener) desktopMq.addEventListener('change', onDesktopChange);
+          else if (desktopMq.addListener) desktopMq.addListener(onDesktopChange);
+        }
+      }
 
       /* Accessible ARIA tablists with keyboard navigation */
       document.querySelectorAll('[role="tablist"]').forEach(function (tablist) {
@@ -1611,6 +1786,7 @@
         });
       });
 
+      applyLiveRel();
       if (window.fetch) {
         var ctrl = window.AbortController ? new AbortController() : null;
         var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 6000) : null;
@@ -1626,14 +1802,24 @@
             if (timer) clearTimeout(timer);
             var tag = data && typeof data.tag_name === 'string' ? data.tag_name.trim() : '';
             var url = data && typeof data.html_url === 'string' ? data.html_url.trim() : '';
-            if (!/^v[0-9]+\.[0-9]+\.[0-9]+[-A-Za-z0-9.]*$/.test(tag)) return;
-            if (!/^https:\/\/github\.com\/zamallrock\/zragy\/releases\//.test(url)) return;
-            liveRel = { tag: tag, url: url };
+            var pubDate = data && typeof data.published_at === 'string' ? data.published_at.slice(0, 10) : '';
+            if (!/^v[0-9]+\.[0-9]+\.[0-9]+[-A-Za-z0-9.]*$/.test(tag)) {
+              throw new Error('Invalid tag');
+            }
+            if (!/^https:\/\/github\.com\/zamallrock\/zragy\/releases\//.test(url)) {
+              throw new Error('Invalid release url');
+            }
+            relState = { mode: 'loaded', tag: tag, url: url, date: pubDate };
             applyLiveRel();
           })
           .catch(function () {
             if (timer) clearTimeout(timer);
+            relState.mode = 'fallback';
+            applyLiveRel();
           });
+      } else {
+        relState.mode = 'fallback';
+        applyLiveRel();
       }
     })();
   </script>
