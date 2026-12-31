@@ -3817,3 +3817,128 @@ fn test_app_generic_error_retry_and_cached_xsrf_helpers() {
     assert!(!should_retry_agent_xsrf(400, "Bad Request", false));
     assert!(!should_retry_agent_xsrf(500, "server error", true));
 }
+
+#[test]
+fn test_gallery_copy_error_cleans_up_partial_file_for_retry() {
+    use std::io::{self, Read};
+    use zragy::storage::{
+        copy_reader_to_new_file, preview_cache_dir, save_preview_media_to_gallery_in,
+    };
+
+    struct EnvCleanup(&'static str);
+    impl Drop for EnvCleanup {
+        fn drop(&mut self) {
+            std::env::remove_var(self.0);
+        }
+    }
+
+    struct FailingChunkReader {
+        chunk: Vec<u8>,
+        sent: bool,
+        probe_path: Option<PathBuf>,
+        saw_partial_on_disk: bool,
+    }
+
+    impl Read for FailingChunkReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if !self.chunk.is_empty() && !self.sent {
+                let n = self.chunk.len().min(buf.len());
+                buf[..n].copy_from_slice(&self.chunk[..n]);
+                self.sent = true;
+                return Ok(n);
+            }
+            if let Some(ref path) = self.probe_path {
+                if fs::read(path).ok().as_deref() == Some(self.chunk.as_slice()) {
+                    self.saw_partial_on_disk = true;
+                }
+            }
+            Err(io::Error::new(
+                io::ErrorKind::Other,
+                "simulated out of space",
+            ))
+        }
+    }
+
+    let _env_guard = lock_env();
+    let base = temp_dir("gallery-copy-retry");
+    let cache = preview_cache_dir(&base);
+    let vids = base.join("out-vids");
+    fs::create_dir_all(&cache).expect("create cache");
+    fs::create_dir_all(&vids).expect("create vids");
+
+    let vid_src = cache.join("clip.mp4");
+    fs::write(&vid_src, b"FULL_MP4_PAYLOAD_OK").expect("write source clip");
+
+    std::env::set_var("ZRAGY_VIDEO_DIR", &vids);
+    let _video_env = EnvCleanup("ZRAGY_VIDEO_DIR");
+
+    // 1. Mid-copy failure removes the partial file created by this attempt.
+    let dest = vids.join("clip.mp4");
+    let mut failing = FailingChunkReader {
+        chunk: b"PARTIAL_FIRST_CHUNK".to_vec(),
+        sent: false,
+        probe_path: Some(dest.clone()),
+        saw_partial_on_disk: false,
+    };
+    let err = copy_reader_to_new_file(&mut failing, &dest).expect_err("mid-copy should fail");
+    assert_eq!(err.kind(), io::ErrorKind::Other);
+    assert!(
+        failing.saw_partial_on_disk,
+        "expected partial chunk written before simulated failure"
+    );
+    assert!(!dest.exists(), "partial file should be removed after error");
+    assert!(
+        fs::symlink_metadata(&dest).is_err(),
+        "partial file metadata should not exist after error"
+    );
+
+    // 2. Retry saves cleanly under the original filename (clip.mp4, not clip-2.mp4).
+    let saved = save_preview_media_to_gallery_in(
+        &base,
+        &[vid_src.to_string_lossy().to_string()],
+        "1",
+    )
+    .expect("retry save succeeds");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].0, "clip.mp4");
+    assert_eq!(fs::read(&dest).expect("read saved clip"), b"FULL_MP4_PAYLOAD_OK");
+    assert!(
+        !vids.join("clip-2.mp4").exists(),
+        "retry should reuse clip.mp4 instead of creating clip-2.mp4"
+    );
+
+    // 3. Existing destination file is never deleted when create_new fails.
+    let mut failing_existing = FailingChunkReader {
+        chunk: b"SHOULD_NOT_WRITE".to_vec(),
+        sent: false,
+        probe_path: None,
+        saw_partial_on_disk: false,
+    };
+    let exists_err = copy_reader_to_new_file(&mut failing_existing, &dest)
+        .expect_err("existing destination must fail with AlreadyExists");
+    assert_eq!(exists_err.kind(), io::ErrorKind::AlreadyExists);
+    assert!(dest.is_file(), "existing file must remain intact");
+    assert_eq!(
+        fs::read(&dest).expect("read existing clip"),
+        b"FULL_MP4_PAYLOAD_OK"
+    );
+
+    // 4. Immediate failure on first read removes the empty newly created file.
+    let empty_dest = vids.join("empty-fail.mp4");
+    let mut immediate_fail = FailingChunkReader {
+        chunk: Vec::new(),
+        sent: false,
+        probe_path: None,
+        saw_partial_on_disk: false,
+    };
+    let empty_err = copy_reader_to_new_file(&mut immediate_fail, &empty_dest)
+        .expect_err("immediate read error should fail");
+    assert_eq!(empty_err.kind(), io::ErrorKind::Other);
+    assert!(
+        fs::symlink_metadata(&empty_dest).is_err(),
+        "empty file created by failed attempt should be removed"
+    );
+
+    drop(_video_env);
+    let _ = fs::remove_dir_all(&base);
+}

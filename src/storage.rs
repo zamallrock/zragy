@@ -3,7 +3,7 @@
 use crate::json::{obj, parse_json, JsonValue};
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -235,6 +235,29 @@ pub fn path_to_file_uri(path: &str) -> String {
     format!("file://{}", encoded)
 }
 
+pub fn copy_reader_to_new_file<R: Read>(
+    reader: &mut R,
+    dest_path: &Path,
+) -> std::io::Result<u64> {
+    let mut writer = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest_path)?;
+    let copy_res = (|| -> std::io::Result<u64> {
+        let written = std::io::copy(reader, &mut writer)?;
+        writer.flush()?;
+        Ok(written)
+    })();
+    drop(writer);
+    match copy_res {
+        Ok(written) => Ok(written),
+        Err(e) => {
+            let _ = fs::remove_file(dest_path);
+            Err(e)
+        }
+    }
+}
+
 fn copy_preview_media_guarded(
     cache_root: Option<&Path>,
     paths: &[String],
@@ -355,12 +378,7 @@ fn copy_preview_media_guarded(
         }
         let mut reader = fs::File::open(&canon_src)
             .map_err(|e| format!("Gagal membuka preview {:?}: {}", src, e))?;
-        let mut writer = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&dest_path)
-            .map_err(|e| format!("Gagal membuat file {:?}: {}", dest_path, e))?;
-        std::io::copy(&mut reader, &mut writer)
+        copy_reader_to_new_file(&mut reader, &dest_path)
             .map_err(|e| format!("Gagal menyalin {:?} ke {:?}: {}", src, dest_path, e))?;
         saved.push((final_name, dest_path.to_string_lossy().to_string()));
     }
