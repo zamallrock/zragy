@@ -8,11 +8,11 @@ use crate::gemini_client::{
 };
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
-    account_id_from_email, account_identity_key, load_accounts, load_config, load_relay,
-    mark_rate_limited_429, now_ms, path_to_file_uri, pick_ready_account, record_usage,
-    relay_exists, remove_account, remove_all_accounts, save_preview_media_to_gallery_in,
-    save_relay, sync_dynamic_model_skills, sync_dynamic_model_skills_if_changed, Config,
-    RelayState,
+    account_id_from_email, account_identity_key, account_matches_target, load_accounts,
+    load_config, load_relay, mark_rate_limited_429, now_ms, path_to_file_uri, pick_ready_account,
+    record_usage, relay_exists, remove_account, remove_all_accounts,
+    save_preview_media_to_gallery_in, save_relay, sync_dynamic_model_skills,
+    sync_dynamic_model_skills_if_changed, Config, RelayState,
 };
 use std::env;
 use std::fs::File;
@@ -202,15 +202,25 @@ fn strip_tag_ci(input: &str, tag: &str) -> String {
 
 pub fn format_fenced_handoff_instruction(raw_note: &str) -> String {
     let mut clean = raw_note.to_string();
-    for tag in [
-        "<system_message>",
-        "</system_message>",
-        "<user_request>",
-        "</user_request>",
-        "<untrusted_remote_gemini_note>",
-        "</untrusted_remote_gemini_note>",
-    ] {
-        clean = strip_tag_ci(&clean, tag);
+    loop {
+        let mut changed = false;
+        for tag in [
+            "<system_message>",
+            "</system_message>",
+            "<user_request>",
+            "</user_request>",
+            "<untrusted_remote_gemini_note>",
+            "</untrusted_remote_gemini_note>",
+        ] {
+            let next = strip_tag_ci(&clean, tag);
+            if next.len() != clean.len() {
+                clean = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
     }
     let redacted = redact_sensitive_text(clean.trim());
     let capped = truncate_chars(&redacted, 1500);
@@ -616,10 +626,18 @@ fn is_placeholder_secret(val: &str) -> bool {
         .trim()
         .trim_matches(|c| c == '"' || c == '\'' || c == '`');
     let lower = trimmed.to_ascii_lowercase();
+    let is_angle_placeholder = trimmed.starts_with('<')
+        && trimmed.ends_with('>')
+        && !trimmed.contains(' ')
+        && !trimmed.contains(';')
+        && trimmed.matches('<').count() == 1
+        && trimmed.matches('>').count() == 1;
     trimmed.len() < 6
         || lower.starts_with("your_")
-        || lower.starts_with("<")
-        || lower.contains("redacted")
+        || is_angle_placeholder
+        || lower == "redacted"
+        || lower == "[redacted]"
+        || lower == "<redacted>"
         || lower == "changeme"
         || lower == "example"
         || lower == "placeholder"
@@ -1969,7 +1987,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
 
     if let Some((cmd, rest)) = parse_slash_command(last_input) {
         let rest_first = rest.split_whitespace().next().unwrap_or("");
-        if cmd == "/zragy-off" {
+        if cmd == "/zragy-off" || (cmd == "/zragy" && rest.eq_ignore_ascii_case("off")) {
             state.relay_enabled = false;
             state.explicit_off = true;
             if !state.gemini_conversation_id.is_empty() {
@@ -2121,6 +2139,12 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                         state.last_preview_media.clear();
                         state.account_id.clear();
                         state.account_email.clear();
+                        let latest = latest_transcript_step_index(transcript_path);
+                        state.last_synced_step_index = state.last_synced_step_index.max(latest);
+                        state.min_context_step_index = state.min_context_step_index.max(latest);
+                        state.prior_synced =
+                            state.min_context_step_index > 0 || state.last_synced_step_index > 0;
+                        state.dirty_since_off = false;
                         state.relay_enabled = false;
                         let _ = save_relay(base, &state);
                         let msg = if removed.is_empty() {
@@ -2151,7 +2175,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             } else {
                 accounts
                     .iter()
-                    .find(|a| a.id == target_arg || a.email.eq_ignore_ascii_case(target_arg))
+                    .find(|a| account_matches_target(a, target_arg))
             };
             let target = match target_acc {
                 Some(a) => a.clone(),
@@ -2197,6 +2221,12 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                                 }
                             })
                             .unwrap_or_default();
+                        let latest = latest_transcript_step_index(transcript_path);
+                        state.last_synced_step_index = state.last_synced_step_index.max(latest);
+                        state.min_context_step_index = state.min_context_step_index.max(latest);
+                        state.prior_synced =
+                            state.min_context_step_index > 0 || state.last_synced_step_index > 0;
+                        state.dirty_since_off = false;
                         if remaining.is_empty() {
                             state.relay_enabled = false;
                         }
@@ -2228,6 +2258,10 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                     true,
                 ),
             };
+        }
+
+        if cmd == "/zragy-setup" || (cmd == "/zragy" && rest.eq_ignore_ascii_case("setup")) {
+            return "{}".to_string();
         }
 
         // Activate /zragy or /zragy-<slug>.

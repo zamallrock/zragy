@@ -165,7 +165,8 @@ bootstrap_binaries() {
     fi
 
     TMP_WORK=""
-    trap 'rm -rf "$LOCK_DIR" ${TMP_WORK:+"$TMP_WORK"} 2>/dev/null || true' EXIT INT TERM
+    TMP_BUILD=""
+    trap 'rm -rf "$LOCK_DIR" ${TMP_WORK:+"$TMP_WORK"} ${TMP_BUILD:+"$TMP_BUILD"} 2>/dev/null || true' EXIT INT TERM
 
     # Re-check cache after acquiring lock
     if [ -x "$CACHE_BIN/zragy$EXE" ] && [ -x "$CACHE_BIN/zragy-hook$EXE" ] && [ -x "$CACHE_BIN/zragy-mcp$EXE" ]; then
@@ -259,8 +260,18 @@ bootstrap_binaries() {
             CARGO_BIN="$H/.cargo/bin/cargo$EXE"
         fi
         if [ -n "$CARGO_BIN" ]; then
-            BUILD_DIR="${CARGO_TARGET_DIR:-${PREFIX:+$PREFIX/tmp/zragy-build}}"
-            BUILD_DIR="${BUILD_DIR:-${TMPDIR:-/tmp}/zragy-build}"
+            if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+                BUILD_DIR="$CARGO_TARGET_DIR"
+            else
+                if command -v mktemp >/dev/null 2>&1; then
+                    TMP_BUILD=$(mktemp -d "$H/.config/zragy/.build.XXXXXX")
+                else
+                    TMP_BUILD="$H/.config/zragy/.build-$$-$(date +%s 2>/dev/null || echo 0)"
+                    (umask 077 && mkdir "$TMP_BUILD")
+                fi
+                chmod 700 "$TMP_BUILD" 2>/dev/null || true
+                BUILD_DIR="$TMP_BUILD"
+            fi
             LOCK_FLAG=""
             if [ -f "$PLUGIN_DIR/Cargo.lock" ]; then
                 LOCK_FLAG="--locked"
@@ -277,6 +288,10 @@ bootstrap_binaries() {
                     mv -f "$CACHE_BIN/.version.tmp" "$CACHE_BIN/.version"
                     INSTALLED=1
                 fi
+            fi
+            if [ -n "$TMP_BUILD" ]; then
+                rm -rf "$TMP_BUILD"
+                TMP_BUILD=""
             fi
         fi
     fi

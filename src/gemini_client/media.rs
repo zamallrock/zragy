@@ -7,9 +7,7 @@ use super::{
 };
 use crate::json::{parse_json, JsonValue};
 use crate::storage::{ensure_dir_0700, now_ms, preview_cache_dir, prune_preview_cache, zragy_home};
-use std::env;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -464,10 +462,9 @@ pub fn is_allowed_google_media_url(url: &str) -> bool {
     if url.is_empty() || !url.starts_with("https://") {
         return false;
     }
-    if url
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control() || c == '@' || c == '\\')
-    {
+    if url.chars().any(|c| {
+        c.is_whitespace() || c.is_control() || matches!(c, '@' | '\\' | '{' | '}' | '[' | ']')
+    }) {
         return false;
     }
     let rest = &url["https://".len()..];
@@ -485,7 +482,7 @@ pub fn is_allowed_google_media_url(url: &str) -> bool {
         None => authority,
     };
     let host_lc = host.to_ascii_lowercase();
-    if host_lc.is_empty() || host_lc.ends_with('.') {
+    if !super::is_valid_rfc1123_host(&host_lc) {
         return false;
     }
     const ALLOWED_DOMAINS: &[&str] = &["googleusercontent.com", "google.com", "gstatic.com"];
@@ -562,6 +559,7 @@ pub fn upload_file(cookie: &str, file_path: &str) -> Result<UploadedFile, Client
 
     let mut cfg = String::new();
     cfg.push_str("url = \"https://push.clients6.google.com/upload/\"\n");
+    cfg.push_str("globoff\n");
     cfg.push_str("request = \"POST\"\n");
     cfg.push_str("silent\n");
     cfg.push_str("show-error\n");
@@ -596,27 +594,8 @@ pub fn upload_file(cookie: &str, file_path: &str) -> Result<UploadedFile, Client
         curl_escape_cfg(&upload_path_str)
     ));
 
-    let mut cmd = Command::new("curl");
-    cmd.arg("-q").arg("--config").arg("-");
-    if let Ok(ca) = env::var("SSL_CERT_FILE") {
-        if !ca.trim().is_empty() {
-            cmd.env("SSL_CERT_FILE", ca);
-        }
-    }
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| ClientError::Network(format!("spawn curl upload failed: {}", e)))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(cfg.as_bytes())
-            .map_err(|e| ClientError::Network(format!("write curl upload config failed: {}", e)))?;
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| ClientError::Network(format!("wait curl upload failed: {}", e)))?;
+    let out = super::run_curl_with_stdin_config(&cfg)
+        .map_err(|e| ClientError::Network(format!("upload curl failed: {}", e)))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(ClientError::Network(format!("upload failed: {}", stderr)));
@@ -661,20 +640,7 @@ fn set_file_mode_0600(path: &Path) {
 }
 
 fn resolve_redirect_url(current: &str, location: &str) -> Option<String> {
-    let loc = location.trim();
-    if loc.is_empty() {
-        return None;
-    }
-    if loc.starts_with("https://") {
-        return Some(loc.to_string());
-    }
-    if loc.starts_with('/') {
-        let rest = current.strip_prefix("https://")?;
-        let origin_end = rest.find(&['/', '?', '#'][..]).unwrap_or(rest.len());
-        let origin = &rest[..origin_end];
-        return Some(format!("https://{}{}", origin, loc));
-    }
-    None
+    super::resolve_https_redirect(current, location)
 }
 
 fn download_google_media_to_tmp(
@@ -724,6 +690,7 @@ fn download_google_media_to_tmp(
 
         let mut cfg = String::new();
         cfg.push_str(&format!("url = \"{}\"\n", curl_escape_cfg(&current_url)));
+        cfg.push_str("globoff\n");
         cfg.push_str("silent\n");
         cfg.push_str("show-error\n");
         cfg.push_str("proto = \"=https\"\n");
@@ -737,25 +704,9 @@ fn download_google_media_to_tmp(
             curl_escape_cfg(min_cookie)
         ));
 
-        let mut cmd = Command::new("curl");
-        cmd.arg("-q").arg("--config").arg("-");
-        if let Ok(ca) = env::var("SSL_CERT_FILE") {
-            if !ca.trim().is_empty() {
-                cmd.env("SSL_CERT_FILE", ca);
-            }
-        }
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| {
-            ClientError::Network(format!("spawn curl {} download failed: {}", label, e))
-        })?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(cfg.as_bytes());
-        }
-        let out = child.wait_with_output().map_err(|e| {
+        let out = super::run_curl_with_stdin_config(&cfg).map_err(|e| {
             let _ = fs::remove_file(tmp_path);
-            ClientError::Network(format!("wait curl {} download failed: {}", label, e))
+            ClientError::Network(format!("curl {} download failed: {}", label, e))
         })?;
         set_file_mode_0600(tmp_path);
         if !out.status.success() {

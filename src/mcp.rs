@@ -11,9 +11,10 @@ use crate::gemini_client::{
 use crate::hook_logic::format_preview_images_markdown;
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
-    account_id_from_email, account_identity_key, load_accounts, load_config, load_relay,
-    mark_rate_limited_429, now_ms, path_to_file_uri, pick_ready_account, preview_cache_dir,
-    record_usage, remove_account, save_config, save_relay, sync_dynamic_model_skills, zragy_home,
+    account_id_from_email, account_identity_key, account_matches_target, load_accounts,
+    load_config, load_relay, mark_rate_limited_429, now_ms, path_to_file_uri, pick_ready_account,
+    preview_cache_dir, record_usage, remove_account, save_config, save_relay,
+    sync_dynamic_model_skills, zragy_home,
 };
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -583,16 +584,22 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                     let target = args
                         .get("id_or_email")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if let Some(acc) = accounts
-                        .iter()
-                        .find(|a| a.id == target || a.email.eq_ignore_ascii_case(target))
-                    {
+                        .unwrap_or("")
+                        .trim();
+                    if target.is_empty() {
+                        return text_result("Missing required parameter: id_or_email", true);
+                    }
+                    if let Some(acc) = accounts.iter().find(|a| account_matches_target(a, target)) {
                         cfg.active_account_id = acc.id.clone();
                         match save_config(base, &cfg) {
                             Ok(_) => {
                                 let _ = sync_dynamic_model_skills(base, None);
-                                text_result(&format!("Active account set to {}", acc.email), false)
+                                let label = if acc.email.is_empty() {
+                                    acc.id.as_str()
+                                } else {
+                                    acc.email.as_str()
+                                };
+                                text_result(&format!("Active account set to {}", label), false)
                             }
                             Err(e) => text_result(&e, true),
                         }
@@ -604,7 +611,11 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                     let target = args
                         .get("id_or_email")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("");
+                        .unwrap_or("")
+                        .trim();
+                    if target.is_empty() {
+                        return text_result("Missing required parameter: id_or_email", true);
+                    }
                     match remove_account(base, target) {
                         Ok(true) => {
                             let _ = sync_dynamic_model_skills(base, None);

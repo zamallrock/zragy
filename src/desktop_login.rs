@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -646,6 +646,71 @@ pub fn fetch_google_cookies_via_cdp(port: u16) -> Result<(String, bool), String>
     Err("no CDP target with WebSocket URL found".to_string())
 }
 
+fn remove_stale_devtools_port_file(profile_dir: &Path) {
+    let p = profile_dir.join("DevToolsActivePort");
+    if fs::symlink_metadata(&p).is_ok() {
+        let _ = fs::remove_file(&p);
+    }
+}
+
+pub fn read_devtools_active_port(profile_dir: &Path) -> Option<(u16, String)> {
+    const MAX_DEVTOOLS_FILE: u64 = 4096;
+    let p = profile_dir.join("DevToolsActivePort");
+    let meta = fs::symlink_metadata(&p).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return None;
+    }
+    if meta.len() == 0 || meta.len() > MAX_DEVTOOLS_FILE {
+        return None;
+    }
+    let f = fs::File::open(&p).ok()?;
+    let mut raw = String::new();
+    std::io::Read::take(f, MAX_DEVTOOLS_FILE + 1)
+        .read_to_string(&mut raw)
+        .ok()?;
+    if raw.len() as u64 > MAX_DEVTOOLS_FILE {
+        return None;
+    }
+    let mut lines = raw.lines();
+    let port: u16 = lines.next()?.trim().parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    let ws_path = lines.next()?.trim();
+    if !ws_path.starts_with("/devtools/browser/") {
+        return None;
+    }
+    let ws_url = format!("ws://127.0.0.1:{}{}", port, ws_path);
+    let (validated_port, _) = validate_loopback_ws_url(&ws_url).ok()?;
+    if validated_port != port {
+        return None;
+    }
+    Some((port, ws_url))
+}
+
+pub fn is_gemini_app_loaded_via_ws(ws_url: &str) -> Result<bool, String> {
+    let res = cdp_call(ws_url, "Target.getTargets", obj(vec![]))?;
+    if let Some(arr) = res.get("targetInfos").and_then(|v| v.as_array()) {
+        for target in arr {
+            let ttype = target.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let url = target.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            if ttype == "page"
+                && url.starts_with("https://gemini.google.com/")
+                && !url.contains("ServiceLogin")
+                && !url.contains("accounts.google.com")
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+pub fn fetch_google_cookies_via_ws(ws_url: &str) -> Result<(String, bool), String> {
+    let res = cdp_call(ws_url, "Storage.getCookies", obj(vec![]))?;
+    Ok(extract_google_cookies_from_cdp_result(&res))
+}
+
 pub fn is_gemini_app_loaded(port: u16) -> bool {
     let list_json = match http_get_local(port, "/json") {
         Ok(s) => s,
@@ -669,21 +734,6 @@ pub fn is_gemini_app_loaded(port: u16) -> bool {
         }
     }
     false
-}
-
-fn close_browser_cdp(port: u16) {
-    if let Ok(ver_json) = http_get_local(port, "/json/version") {
-        if let Ok(val) = parse_json(&ver_json) {
-            if let Some(ws_url) = val.get("webSocketDebuggerUrl").and_then(|v| v.as_str()) {
-                if validate_loopback_ws_url(ws_url)
-                    .map(|(p, _)| p == port)
-                    .unwrap_or(false)
-                {
-                    let _ = cdp_call(ws_url, "Browser.close", obj(vec![]));
-                }
-            }
-        }
-    }
 }
 
 fn is_windows_reserved_name(slug: &str) -> bool {
@@ -777,7 +827,7 @@ fn persist_profile_dir(base: &Path, staging_dir: &Path, email_or_id: &str) {
 struct BrowserGuard {
     child: Option<Child>,
     profile_dir: PathBuf,
-    cdp_port: u16,
+    cdp_ws_url: Option<String>,
     remove_profile: bool,
 }
 
@@ -785,7 +835,9 @@ impl Drop for BrowserGuard {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
             if child.try_wait().ok().flatten().is_none() {
-                close_browser_cdp(self.cdp_port);
+                if let Some(ws_url) = self.cdp_ws_url.as_deref() {
+                    let _ = cdp_call(ws_url, "Browser.close", obj(vec![]));
+                }
                 let start = Instant::now();
                 while start.elapsed() < Duration::from_secs(2) {
                     if child.try_wait().ok().flatten().is_some() {
@@ -908,23 +960,16 @@ pub fn desktop_browser_login(base: &Path, timeout_secs: u64) -> Result<LoginOutc
         "No Chromium-based browser (Chrome, Chromium, Edge, Brave) found. Install one or set ZRAGY_BROWSER, or use cookies.txt fallback.".to_string()
     })?;
 
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| format!("failed to allocate local CDP port: {}", e))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| format!("failed to read local CDP port: {}", e))?
-        .port();
-    drop(listener);
-
     let profiles_root = base.join("profiles");
     ensure_dir_0700(&profiles_root)?;
-    let profile_dir = profiles_root.join(format!(".login-{}", now_ms()));
+    let profile_dir = profiles_root.join(format!(".login-{}-{}", now_ms(), std::process::id()));
     ensure_dir_0700(&profile_dir)?;
+    remove_stale_devtools_port_file(&profile_dir);
 
     let child = Command::new(&browser)
         .arg(format!("--user-data-dir={}", profile_dir.display()))
         .arg("--remote-debugging-address=127.0.0.1")
-        .arg(format!("--remote-debugging-port={}", port))
+        .arg("--remote-debugging-port=0")
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
         .arg("--disable-default-apps")
@@ -939,12 +984,13 @@ pub fn desktop_browser_login(base: &Path, timeout_secs: u64) -> Result<LoginOutc
     let mut guard = BrowserGuard {
         child: Some(child),
         profile_dir: profile_dir.clone(),
-        cdp_port: port,
+        cdp_ws_url: None,
         remove_profile: true,
     };
 
     let wait_secs = timeout_secs.clamp(15, 600);
     let deadline = Instant::now() + Duration::from_secs(wait_secs);
+    let mut active_cdp: Option<(u16, String)> = None;
 
     while Instant::now() < deadline {
         if let Some(c) = guard.child.as_mut() {
@@ -955,10 +1001,26 @@ pub fn desktop_browser_login(base: &Path, timeout_secs: u64) -> Result<LoginOutc
                 ));
             }
         }
-        if is_gemini_app_loaded(port) {
-            if let Ok((_cookie, true)) = fetch_google_cookies_via_cdp(port) {
+        if active_cdp.is_none() {
+            if let Some((p, ws)) = read_devtools_active_port(&guard.profile_dir) {
+                guard.cdp_ws_url = Some(ws.clone());
+                active_cdp = Some((p, ws));
+            } else {
+                thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+        }
+        let (port, ref ws_url) = active_cdp.as_ref().expect("active_cdp checked above");
+        let loaded =
+            is_gemini_app_loaded_via_ws(ws_url).unwrap_or_else(|_| is_gemini_app_loaded(*port));
+        if loaded {
+            let first = fetch_google_cookies_via_ws(ws_url)
+                .or_else(|_| fetch_google_cookies_via_cdp(*port));
+            if let Ok((_cookie, true)) = first {
                 thread::sleep(Duration::from_secs(1));
-                if let Ok((cookie, true)) = fetch_google_cookies_via_cdp(port) {
+                let second = fetch_google_cookies_via_ws(ws_url)
+                    .or_else(|_| fetch_google_cookies_via_cdp(*port));
+                if let Ok((cookie, true)) = second {
                     guard.remove_profile = false;
                     drop(guard);
                     match finalize_login(base, cookie, None, "desktop_cdp") {
@@ -1001,19 +1063,13 @@ pub fn refresh_cookies_headless(
     let browser = find_chromium_browser()
         .ok_or_else(|| "No Chromium-based browser found for headless cookie refresh".to_string())?;
 
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| format!("failed to allocate local CDP port: {}", e))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| format!("failed to read local CDP port: {}", e))?
-        .port();
-    drop(listener);
+    remove_stale_devtools_port_file(&profile_dir);
 
     let child = Command::new(&browser)
         .arg("--headless=new")
         .arg(format!("--user-data-dir={}", profile_dir.display()))
         .arg("--remote-debugging-address=127.0.0.1")
-        .arg(format!("--remote-debugging-port={}", port))
+        .arg("--remote-debugging-port=0")
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
         .arg("--disable-default-apps")
@@ -1028,12 +1084,13 @@ pub fn refresh_cookies_headless(
     let mut guard = BrowserGuard {
         child: Some(child),
         profile_dir,
-        cdp_port: port,
+        cdp_ws_url: None,
         remove_profile: false,
     };
 
     let wait_secs = timeout_secs.clamp(10, 60);
     let deadline = Instant::now() + Duration::from_secs(wait_secs);
+    let mut active_cdp: Option<(u16, String)> = None;
 
     while Instant::now() < deadline {
         if let Some(c) = guard.child.as_mut() {
@@ -1044,8 +1101,22 @@ pub fn refresh_cookies_headless(
                 ));
             }
         }
-        if is_gemini_app_loaded(port) {
-            if let Ok((cookie, true)) = fetch_google_cookies_via_cdp(port) {
+        if active_cdp.is_none() {
+            if let Some((p, ws)) = read_devtools_active_port(&guard.profile_dir) {
+                guard.cdp_ws_url = Some(ws.clone());
+                active_cdp = Some((p, ws));
+            } else {
+                thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+        }
+        let (port, ref ws_url) = active_cdp.as_ref().expect("active_cdp checked above");
+        let loaded =
+            is_gemini_app_loaded_via_ws(ws_url).unwrap_or_else(|_| is_gemini_app_loaded(*port));
+        if loaded {
+            let fetched = fetch_google_cookies_via_ws(ws_url)
+                .or_else(|_| fetch_google_cookies_via_cdp(*port));
+            if let Ok((cookie, true)) = fetched {
                 drop(guard);
                 return Ok(cookie);
             }

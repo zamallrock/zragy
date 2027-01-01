@@ -11,9 +11,9 @@ use zragy::gemini_client::{
     send_chat_auto, start_video_generation, sync_models, ClientError, FEATURE_MODE_NANO_BANANA,
 };
 use zragy::storage::{
-    account_id_from_email, current_day_key, load_accounts, load_config, load_relay, now_ms,
-    parse_netscape_cookies_txt, pick_ready_account, preview_cache_dir, record_usage,
-    remove_account, remove_all_accounts, save_account, save_config,
+    account_id_from_email, account_matches_target, current_day_key, load_accounts, load_config,
+    load_relay, now_ms, parse_netscape_cookies_txt, pick_ready_account, preview_cache_dir,
+    record_usage, remove_account, remove_all_accounts, save_account, save_config,
     save_preview_media_to_gallery_in, sync_dynamic_model_skills, zragy_home, Account,
 };
 
@@ -80,9 +80,7 @@ fn main() {
                         .or_else(|| accounts.iter().find(|a| a.id == cfg.active_account_id))
                         .or_else(|| accounts.first())
                 } else {
-                    accounts
-                        .iter()
-                        .find(|a| a.id == target || a.email.eq_ignore_ascii_case(target))
+                    accounts.iter().find(|a| account_matches_target(a, target))
                 };
                 let acc = match picked {
                     Some(a) => a.clone(),
@@ -359,16 +357,14 @@ fn main() {
                 }
                 "use" => {
                     let target = match args.get(2) {
-                        Some(t) => t,
-                        None => {
+                        Some(t) if !t.trim().is_empty() => t.trim(),
+                        _ => {
                             usage();
                             process::exit(2);
                         }
                     };
                     let accounts = load_accounts(&base);
-                    let found = accounts
-                        .iter()
-                        .find(|a| a.id == *target || a.email.eq_ignore_ascii_case(target));
+                    let found = accounts.iter().find(|a| account_matches_target(a, target));
                     match found {
                         Some(acc) => {
                             let mut cfg = load_config(&base);
@@ -378,7 +374,12 @@ fn main() {
                                 process::exit(1);
                             }
                             let _ = sync_dynamic_model_skills(&base, None);
-                            println!("active: {}", acc.email);
+                            let label = if acc.email.is_empty() {
+                                &acc.id
+                            } else {
+                                &acc.email
+                            };
+                            println!("active: {}", label);
                         }
                         None => {
                             eprintln!("Account not found: {}", target);
