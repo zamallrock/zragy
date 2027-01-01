@@ -33,10 +33,7 @@ impl LoginOutcome {
             ("ok", JsonValue::Bool(true)),
             ("email", JsonValue::String(self.email.clone())),
             ("account_id", JsonValue::String(self.account_id.clone())),
-            (
-                "models_count",
-                JsonValue::Number(self.models_count as f64),
-            ),
+            ("models_count", JsonValue::Number(self.models_count as f64)),
             (
                 "skills_synced",
                 JsonValue::Number(self.skills_synced as f64),
@@ -49,7 +46,9 @@ impl LoginOutcome {
 }
 
 fn is_android_without_display() -> bool {
-    let has_display = env::var("DISPLAY").map(|v| !v.trim().is_empty()).unwrap_or(false)
+    let has_display = env::var("DISPLAY")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
         || env::var("WAYLAND_DISPLAY")
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false);
@@ -57,7 +56,9 @@ fn is_android_without_display() -> bool {
         return false;
     }
     Path::new("/data/user/0/com.agy.zr").exists()
-        || env::var("ANDROID_ROOT").map(|v| !v.trim().is_empty()).unwrap_or(false)
+        || env::var("ANDROID_ROOT")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
 }
 
 fn which_in_path(name: &str) -> Option<PathBuf> {
@@ -100,7 +101,12 @@ pub fn find_chromium_browser() -> Option<PathBuf> {
                 return Some(p);
             }
         }
-        for name in ["google-chrome", "chromium", "brave-browser", "microsoft-edge"] {
+        for name in [
+            "google-chrome",
+            "chromium",
+            "brave-browser",
+            "microsoft-edge",
+        ] {
             if let Some(p) = which_in_path(name) {
                 return Some(p);
             }
@@ -233,7 +239,8 @@ fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>, String> {
 
 pub fn http_get_local(port: u16, path: &str) -> Result<String, String> {
     let addr = format!("127.0.0.1:{}", port);
-    let mut stream = TcpStream::connect(&addr).map_err(|e| format!("CDP connect {}: {}", addr, e))?;
+    let mut stream =
+        TcpStream::connect(&addr).map_err(|e| format!("CDP connect {}: {}", addr, e))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
@@ -305,7 +312,7 @@ pub fn http_get_local(port: u16, path: &str) -> Result<String, String> {
 
 pub(crate) fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -328,7 +335,8 @@ pub(crate) fn base64_encode(input: &[u8]) -> String {
 }
 
 fn pseudo_random_bytes(seed_extra: u64) -> [u8; 16] {
-    let mut s = now_ms() ^ seed_extra ^ (std::process::id() as u64).wrapping_mul(0x9e3779b97f4a7c15);
+    let mut s =
+        now_ms() ^ seed_extra ^ (std::process::id() as u64).wrapping_mul(0x9e3779b97f4a7c15);
     let mut out = [0u8; 16];
     for chunk in out.chunks_mut(8) {
         s ^= s << 13;
@@ -554,8 +562,16 @@ pub fn extract_google_cookies_from_cdp_result(result: &JsonValue) -> (String, bo
             if !is_google_cookie_domain(domain) {
                 continue;
             }
-            let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let value = item.get("value").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let name = item
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let value = item
+                .get("value")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if name.is_empty() || value.is_empty() {
                 continue;
             }
@@ -617,7 +633,10 @@ pub fn fetch_google_cookies_via_cdp(port: u16) -> Result<(String, bool), String>
             if let Some(ws_url) = target.get("webSocketDebuggerUrl").and_then(|v| v.as_str()) {
                 let (ws_port, _) = validate_loopback_ws_url(ws_url)?;
                 if ws_port != port {
-                    return Err(format!("refusing CDP WS port mismatch: {} != {}", ws_port, port));
+                    return Err(format!(
+                        "refusing CDP WS port mismatch: {} != {}",
+                        ws_port, port
+                    ));
                 }
                 let res = cdp_call(ws_url, "Network.getAllCookies", obj(vec![]))?;
                 return Ok(extract_google_cookies_from_cdp_result(&res));
@@ -703,9 +722,9 @@ pub fn profile_dir_for_email(base: &Path, email_or_id: &str) -> PathBuf {
         && !raw.starts_with('.')
         && !raw.ends_with('.')
         && !raw.contains("..")
-        && raw
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '@' || ch == '.' || ch == '_' || ch == '-');
+        && raw.chars().all(|ch| {
+            ch.is_ascii_alphanumeric() || ch == '@' || ch == '.' || ch == '_' || ch == '-'
+        });
     if is_clean_simple && !is_windows_reserved_name(&raw) {
         return base.join("profiles").join(raw);
     }
@@ -792,7 +811,7 @@ fn finalize_login(
     email_override: Option<&str>,
     method: &str,
 ) -> Result<LoginOutcome, String> {
-    let (meta, models) = sync_models(&cookie).map_err(|e| format!("{:?}", e))?;
+    let (meta, models) = sync_models(&cookie).map_err(|e| e.to_string())?;
     let email = email_override
         .map(|s| {
             s.replace("---", "-")
@@ -848,8 +867,33 @@ pub fn import_cookies_and_sync(
     cookies_path: &str,
     email_override: Option<&str>,
 ) -> Result<LoginOutcome, String> {
-    let raw = fs::read_to_string(cookies_path)
+    const MAX_COOKIES_BYTES: u64 = 2 * 1024 * 1024;
+    let meta = fs::symlink_metadata(cookies_path)
         .map_err(|e| format!("failed to read {}: {}", cookies_path, e))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "refusing non-regular cookies file: {}",
+            cookies_path
+        ));
+    }
+    if meta.len() > MAX_COOKIES_BYTES {
+        return Err(format!(
+            "cookies file exceeds {} bytes limit",
+            MAX_COOKIES_BYTES
+        ));
+    }
+    let mut raw = String::new();
+    let f = fs::File::open(cookies_path)
+        .map_err(|e| format!("failed to open {}: {}", cookies_path, e))?;
+    std::io::Read::take(f, MAX_COOKIES_BYTES + 1)
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("failed to read {}: {}", cookies_path, e))?;
+    if raw.len() as u64 > MAX_COOKIES_BYTES {
+        return Err(format!(
+            "cookies file exceeds {} bytes limit",
+            MAX_COOKIES_BYTES
+        ));
+    }
     let cookie = parse_netscape_cookies_txt(&raw)?;
     finalize_login(base, cookie, email_override, "cookies_txt")
 }
@@ -954,9 +998,8 @@ pub fn refresh_cookies_headless(
             email_or_id
         ));
     }
-    let browser = find_chromium_browser().ok_or_else(|| {
-        "No Chromium-based browser found for headless cookie refresh".to_string()
-    })?;
+    let browser = find_chromium_browser()
+        .ok_or_else(|| "No Chromium-based browser found for headless cookie refresh".to_string())?;
 
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("failed to allocate local CDP port: {}", e))?;

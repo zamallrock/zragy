@@ -137,11 +137,7 @@ impl DoctorReport {
 }
 
 fn est_tokens(bytes: usize) -> usize {
-    if bytes == 0 {
-        0
-    } else {
-        (bytes + 3) / 4
-    }
+    bytes.div_ceil(4)
 }
 
 fn exe_name(name: &str) -> String {
@@ -155,7 +151,9 @@ fn exe_name(name: &str) -> String {
 #[cfg(unix)]
 fn unix_mode(path: &Path) -> Option<u32> {
     use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path).ok().map(|m| m.permissions().mode() & 0o777)
+    fs::metadata(path)
+        .ok()
+        .map(|m| m.permissions().mode() & 0o777)
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -260,7 +258,10 @@ fn has_usable_posix_sh_on_path() -> bool {
     {
         if let Some(path_var) = env::var_os("PATH") {
             for dir in env::split_paths(&path_var) {
-                let d_lc = dir.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+                let d_lc = dir
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase();
                 // Reject System32 / WindowsApps stubs (WSL launchers download ELF binaries on Windows).
                 if d_lc.contains("/windows/system32") || d_lc.contains("/windowsapps") {
                     continue;
@@ -370,10 +371,9 @@ fn audit_rules_and_skills(plugin_dir: &Path) -> (ContextAudit, DoctorCheck) {
                 audit.rules_bytes = txt.len();
                 audit.rules_est_tokens = est_tokens(txt.len());
                 if txt.len() > 1600 {
-                    audit.issues.push(format!(
-                        "rules/AGENTS.md exceeds 1600 B ({} B)",
-                        txt.len()
-                    ));
+                    audit
+                        .issues
+                        .push(format!("rules/AGENTS.md exceeds 1600 B ({} B)", txt.len()));
                 }
                 if txt.contains('\u{2014}') {
                     audit
@@ -412,9 +412,10 @@ fn audit_rules_and_skills(plugin_dir: &Path) -> (ContextAudit, DoctorCheck) {
                 None => continue,
             };
             if folder.starts_with('.') {
-                audit
-                    .issues
-                    .push(format!("{}: unexpected hidden directory in skills/", folder));
+                audit.issues.push(format!(
+                    "{}: unexpected hidden directory in skills/",
+                    folder
+                ));
                 continue;
             }
             let md_path = dir.join("SKILL.md");
@@ -425,7 +426,9 @@ fn audit_rules_and_skills(plugin_dir: &Path) -> (ContextAudit, DoctorCheck) {
             let raw = match fs::read_to_string(&md_path) {
                 Ok(s) => s,
                 Err(e) => {
-                    audit.issues.push(format!("{}: unreadable SKILL.md ({})", folder, e));
+                    audit
+                        .issues
+                        .push(format!("{}: unreadable SKILL.md ({})", folder, e));
                     continue;
                 }
             };
@@ -434,10 +437,9 @@ fn audit_rules_and_skills(plugin_dir: &Path) -> (ContextAudit, DoctorCheck) {
                 Some((name, desc)) => {
                     audit.skills_frontmatter_bytes += name.len() + desc.len();
                     if name != folder {
-                        audit.issues.push(format!(
-                            "{}: frontmatter name `{}` != folder",
-                            folder, name
-                        ));
+                        audit
+                            .issues
+                            .push(format!("{}: frontmatter name `{}` != folder", folder, name));
                     }
                     let desc_chars = desc.chars().count();
                     if desc.is_empty() {
@@ -481,9 +483,9 @@ fn audit_rules_and_skills(plugin_dir: &Path) -> (ContextAudit, DoctorCheck) {
 
     if is_android_zr_plugin_path(plugin_dir) {
         if plugin_dir.join("scripts").exists() {
-            audit
-                .issues
-                .push("Android ZR plugin should not contain Desktop scripts/ directory".to_string());
+            audit.issues.push(
+                "Android ZR plugin should not contain Desktop scripts/ directory".to_string(),
+            );
         }
         for desk_skill in ["zragy-login", "zragy-logout", "zragy-setup"] {
             if plugin_dir.join("skills").join(desk_skill).exists() {
@@ -534,7 +536,9 @@ fn check_command_target(plugin_dir: &Path, _base: &Path, cmd: &str) -> Result<St
     let norm = trimmed.replace('\\', "/");
     if norm.contains("zragy-run.sh") {
         if is_android_zr_plugin_path(plugin_dir) {
-            return Err("Android ZR plugin must use ./bin/zragy-hook (not zragy-run.sh)".to_string());
+            return Err(
+                "Android ZR plugin must use ./bin/zragy-hook (not zragy-run.sh)".to_string(),
+            );
         }
         let script = plugin_dir.join("scripts").join("zragy-run.sh");
         if !script.is_file() {
@@ -551,7 +555,8 @@ fn check_command_target(plugin_dir: &Path, _base: &Path, cmd: &str) -> Result<St
             } else if cfg!(windows) {
                 if !has_usable_posix_sh_on_path() {
                     return Err(
-                        "Windows requires running /zragy-setup (scripts\\zragy-setup.cmd)".to_string(),
+                        "Windows requires running /zragy-setup (scripts\\zragy-setup.cmd)"
+                            .to_string(),
                     );
                 }
             } else if !has_sh_on_path() {
@@ -591,7 +596,12 @@ pub fn run_doctor(
     } else {
         None
     };
-    run_doctor_with_home(base, plugin_dir_override, home_buf.as_deref(), check_network)
+    run_doctor_with_home(
+        base,
+        plugin_dir_override,
+        home_buf.as_deref(),
+        check_network,
+    )
 }
 
 pub fn run_doctor_with_home(
@@ -744,7 +754,10 @@ pub fn run_doctor_with_home(
             let mut manifest_ver = env!("CARGO_PKG_VERSION").to_string();
             // 3. plugin.json
             let pj_path = pdir.join("plugin.json");
-            match fs::read_to_string(&pj_path).ok().and_then(|s| parse_json(&s).ok()) {
+            match fs::read_to_string(&pj_path)
+                .ok()
+                .and_then(|s| parse_json(&s).ok())
+            {
                 Some(pj) => {
                     let pname = pj.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     let ver = pj.get("version").and_then(|v| v.as_str()).unwrap_or("");
@@ -813,10 +826,7 @@ pub fn run_doctor_with_home(
                                 checks.push(DoctorCheck {
                                     id: "hooks_config".to_string(),
                                     status: "fail",
-                                    summary: format!(
-                                        "PreInvocation type `{}` != `command`",
-                                        htype
-                                    ),
+                                    summary: format!("PreInvocation type `{}` != `command`", htype),
                                 });
                             } else if timeout < 180 {
                                 checks.push(DoctorCheck {
@@ -902,7 +912,10 @@ pub fn run_doctor_with_home(
                                 let msg = if cfg!(windows) {
                                     "Windows requires running /zragy-setup (scripts\\zragy-setup.cmd)".to_string()
                                 } else {
-                                    format!("MCP shell interpreter missing or not executable: `{}`", cmd_trimmed)
+                                    format!(
+                                        "MCP shell interpreter missing or not executable: `{}`",
+                                        cmd_trimmed
+                                    )
                                 };
                                 checks.push(DoctorCheck {
                                     id: "mcp_config".to_string(),
@@ -915,7 +928,8 @@ pub fn run_doctor_with_home(
                                 checks.push(DoctorCheck {
                                     id: "mcp_config".to_string(),
                                     status: "fail",
-                                    summary: "Android ZR plugin MCP must not invoke zragy-run.sh".to_string(),
+                                    summary: "Android ZR plugin MCP must not invoke zragy-run.sh"
+                                        .to_string(),
                                 });
                             } else {
                                 let refs_zragy = args_norm.contains("zragy-run.sh")
@@ -1253,10 +1267,14 @@ pub fn run_doctor_with_home(
                                     schema_warns.push(format!("graphql/xsrfToken failed: {}", xe));
                                 }
                                 if models.iter().any(|m| m.slug == m.mode_id) {
-                                    schema_warns.push("non-ASCII display name fell back to hex slug".to_string());
+                                    schema_warns.push(
+                                        "non-ASCII display name fell back to hex slug".to_string(),
+                                    );
                                 }
                                 if models.iter().all(|m| m.mode_category == 0) {
-                                    schema_warns.push("mode_category missing (0) on all models".to_string());
+                                    schema_warns.push(
+                                        "mode_category missing (0) on all models".to_string(),
+                                    );
                                 }
                                 let probe_kind = if meta.agent_supported && xsrf_err.is_none() {
                                     "otAQ7b + xsrf"
@@ -1281,7 +1299,11 @@ pub fn run_doctor_with_home(
                                 };
                                 checks.push(DoctorCheck {
                                     id: "network_schema".to_string(),
-                                    status: if schema_warns.is_empty() { "pass" } else { "warn" },
+                                    status: if schema_warns.is_empty() {
+                                        "pass"
+                                    } else {
+                                        "warn"
+                                    },
                                     summary,
                                 });
                             } else {

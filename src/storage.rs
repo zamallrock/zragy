@@ -200,7 +200,7 @@ pub fn prune_preview_cache(dir: &Path, max_files: usize) {
     if files.len() <= max_files {
         return;
     }
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, old_path) in files.into_iter().skip(max_files) {
         let _ = fs::remove_file(old_path);
     }
@@ -235,10 +235,7 @@ pub fn path_to_file_uri(path: &str) -> String {
     format!("file://{}", encoded)
 }
 
-pub fn copy_reader_to_new_file<R: Read>(
-    reader: &mut R,
-    dest_path: &Path,
-) -> std::io::Result<u64> {
+pub fn copy_reader_to_new_file<R: Read>(reader: &mut R, dest_path: &Path) -> std::io::Result<u64> {
     let mut writer = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -258,7 +255,7 @@ pub fn copy_reader_to_new_file<R: Read>(
     }
 }
 
-fn copy_preview_media_guarded(
+pub fn copy_preview_media_guarded(
     cache_root: Option<&Path>,
     paths: &[String],
     selector: &str,
@@ -285,7 +282,13 @@ fn copy_preview_media_guarded(
         vec![&paths[n - 1]]
     };
 
-    let canon_cache_opt = cache_root.and_then(|r| fs::canonicalize(r).ok());
+    let canon_cache = cache_root
+        .ok_or_else(|| "Ditolak demi keamanan: direktori cache preview tidak tersedia.".to_string())
+        .and_then(|r| {
+            fs::canonicalize(r).map_err(|_| {
+                "Ditolak demi keamanan: direktori cache preview tidak ditemukan.".to_string()
+            })
+        })?;
     let mut saved = Vec::new();
     for src_str in selected {
         let src = Path::new(src_str);
@@ -303,32 +306,19 @@ fn copy_preview_media_guarded(
         }
         let canon_src = fs::canonicalize(src)
             .map_err(|e| format!("Gagal memverifikasi path preview {}: {}", src_str, e))?;
-        let allowed = match canon_cache_opt {
-            Some(ref root) => {
-                canon_src.starts_with(root)
-                    || canon_src
+        let allowed = canon_src.starts_with(&canon_cache)
+            || canon_src
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase()
+                .starts_with(&format!(
+                    "{}/",
+                    canon_cache
                         .to_string_lossy()
-                        .replace('\\', "/")
-                        .to_ascii_lowercase()
-                        .starts_with(&format!(
-                            "{}/",
-                            root.to_string_lossy()
-                                .replace('\\', "/")
-                                .trim_end_matches('/')
-                                .to_ascii_lowercase()
-                        ))
-            }
-            None => canon_src
-                .parent()
-                .map(|p| {
-                    p.to_string_lossy()
                         .replace('\\', "/")
                         .trim_end_matches('/')
                         .to_ascii_lowercase()
-                        .ends_with("/cache/previews")
-                })
-                .unwrap_or(false),
-        };
+                ));
         if !allowed {
             return Err(format!(
                 "Ditolak demi keamanan: file di luar folder cache preview: {}",
@@ -348,7 +338,10 @@ fn copy_preview_media_guarded(
         };
         if let Ok(dm) = fs::symlink_metadata(&dest_dir) {
             if dm.file_type().is_symlink() {
-                return Err(format!("Gagal: folder tujuan adalah symlink: {:?}", dest_dir));
+                return Err(format!(
+                    "Gagal: folder tujuan adalah symlink: {:?}",
+                    dest_dir
+                ));
             }
         }
         fs::create_dir_all(&dest_dir)
@@ -399,12 +392,7 @@ pub fn save_preview_media_to_gallery(
     selector: &str,
 ) -> Result<Vec<(String, String)>, String> {
     let default_cache = preview_cache_dir(&zragy_home());
-    let root = if default_cache.is_dir() {
-        Some(default_cache.as_path())
-    } else {
-        None
-    };
-    copy_preview_media_guarded(root, paths, selector)
+    copy_preview_media_guarded(Some(&default_cache), paths, selector)
 }
 
 fn chmod_0700_if_non_symlink(dir: &Path) -> Result<(), String> {
@@ -457,7 +445,8 @@ pub fn write_atomic_mode(path: &Path, content: &str, unix_mode: u32) -> Result<(
         if unix_mode == 0o600 {
             ensure_dir_0700(parent)?;
         } else {
-            fs::create_dir_all(parent).map_err(|e| format!("create_dir_all {:?}: {}", parent, e))?;
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("create_dir_all {:?}: {}", parent, e))?;
         }
     }
     if let Ok(meta) = fs::symlink_metadata(path) {
@@ -495,7 +484,8 @@ pub fn write_atomic_mode(path: &Path, content: &str, unix_mode: u32) -> Result<(
         #[cfg(windows)]
         {
             if path.exists() {
-                let bak = path.with_extension(format!("bak.{}.{}.{}", std::process::id(), now_ms(), seq));
+                let bak =
+                    path.with_extension(format!("bak.{}.{}.{}", std::process::id(), now_ms(), seq));
                 if fs::rename(path, &bak).is_ok() {
                     if fs::rename(&tmp, path).is_ok() {
                         let _ = fs::remove_file(&bak);
@@ -635,9 +625,15 @@ pub fn load_config(base: &Path) -> Config {
 
 pub fn save_config(base: &Path, cfg: &Config) -> Result<(), String> {
     let v = obj(vec![
-        ("default_model", JsonValue::String(cfg.default_model.clone())),
+        (
+            "default_model",
+            JsonValue::String(cfg.default_model.clone()),
+        ),
         ("default_relay", JsonValue::Bool(cfg.default_relay)),
-        ("active_account_id", JsonValue::String(cfg.active_account_id.clone())),
+        (
+            "active_account_id",
+            JsonValue::String(cfg.active_account_id.clone()),
+        ),
     ]);
     write_atomic_0600(&config_path(base), &v.to_json_pretty())
 }
@@ -662,13 +658,31 @@ pub fn save_account(base: &Path, acc: &Account) -> Result<(), String> {
         ("email", JsonValue::String(acc.email.clone())),
         ("cookie", JsonValue::String(acc.cookie.clone())),
         ("available_models", models),
-        ("active_mode_id", JsonValue::String(acc.active_mode_id.clone())),
-        ("cooldown_until_ms", JsonValue::Number(acc.cooldown_until_ms as f64)),
-        ("requests_today", JsonValue::Number(acc.requests_today as f64)),
-        ("chars_sent_today", JsonValue::Number(acc.chars_sent_today as f64)),
-        ("chars_recv_today", JsonValue::Number(acc.chars_recv_today as f64)),
+        (
+            "active_mode_id",
+            JsonValue::String(acc.active_mode_id.clone()),
+        ),
+        (
+            "cooldown_until_ms",
+            JsonValue::Number(acc.cooldown_until_ms as f64),
+        ),
+        (
+            "requests_today",
+            JsonValue::Number(acc.requests_today as f64),
+        ),
+        (
+            "chars_sent_today",
+            JsonValue::Number(acc.chars_sent_today as f64),
+        ),
+        (
+            "chars_recv_today",
+            JsonValue::Number(acc.chars_recv_today as f64),
+        ),
         ("day_key", JsonValue::String(acc.day_key.clone())),
-        ("last_cookie_refresh_ms", JsonValue::Number(acc.last_cookie_refresh_ms as f64)),
+        (
+            "last_cookie_refresh_ms",
+            JsonValue::Number(acc.last_cookie_refresh_ms as f64),
+        ),
         ("agent_supported", JsonValue::Bool(acc.agent_supported)),
         ("graphql_xsrf", JsonValue::String(acc.graphql_xsrf.clone())),
         ("locale", JsonValue::String(acc.locale.clone())),
@@ -731,8 +745,16 @@ pub fn load_accounts(base: &Path) -> Vec<Account> {
             .unwrap_or_default();
         out.push(Account {
             id,
-            email: v.get("email").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-            cookie: v.get("cookie").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            email: v
+                .get("email")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
+            cookie: v
+                .get("cookie")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
             available_models: models,
             active_mode_id: v
                 .get("active_mode_id")
@@ -743,7 +765,10 @@ pub fn load_accounts(base: &Path) -> Vec<Account> {
                 .get("cooldown_until_ms")
                 .and_then(|x| x.as_u64())
                 .unwrap_or(0),
-            requests_today: v.get("requests_today").and_then(|x| x.as_u64()).unwrap_or(0),
+            requests_today: v
+                .get("requests_today")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0),
             chars_sent_today: v
                 .get("chars_sent_today")
                 .and_then(|x| x.as_u64())
@@ -752,7 +777,11 @@ pub fn load_accounts(base: &Path) -> Vec<Account> {
                 .get("chars_recv_today")
                 .and_then(|x| x.as_u64())
                 .unwrap_or(0),
-            day_key: v.get("day_key").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            day_key: v
+                .get("day_key")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
             last_cookie_refresh_ms: v
                 .get("last_cookie_refresh_ms")
                 .and_then(|x| x.as_u64())
@@ -852,12 +881,21 @@ pub fn pick_ready_account<'a>(
         .find(|a| a.cooldown_until_ms <= now && !a.cookie.is_empty())
 }
 
-pub fn mark_rate_limited_429(base: &Path, acc: &mut Account, cooldown_ms: u64) -> Result<(), String> {
+pub fn mark_rate_limited_429(
+    base: &Path,
+    acc: &mut Account,
+    cooldown_ms: u64,
+) -> Result<(), String> {
     acc.cooldown_until_ms = now_ms().saturating_add(cooldown_ms);
     save_account(base, acc)
 }
 
-pub fn record_usage(base: &Path, acc: &mut Account, sent: usize, recv: usize) -> Result<(), String> {
+pub fn record_usage(
+    base: &Path,
+    acc: &mut Account,
+    sent: usize,
+    recv: usize,
+) -> Result<(), String> {
     let today = current_day_key();
     if acc.day_key != today {
         acc.day_key = today;
@@ -984,9 +1022,15 @@ pub fn save_relay(base: &Path, state: &RelayState) -> Result<(), String> {
         ("relay_enabled", JsonValue::Bool(state.relay_enabled)),
         ("model", JsonValue::String(state.model.clone())),
         ("effort", JsonValue::String(state.effort.clone())),
-        ("last_transport", JsonValue::String(state.last_transport.clone())),
+        (
+            "last_transport",
+            JsonValue::String(state.last_transport.clone()),
+        ),
         ("account_id", JsonValue::String(state.account_id.clone())),
-        ("account_email", JsonValue::String(state.account_email.clone())),
+        (
+            "account_email",
+            JsonValue::String(state.account_email.clone()),
+        ),
         (
             "gemini_conversation_id",
             JsonValue::String(state.gemini_conversation_id.clone()),
@@ -1052,7 +1096,11 @@ pub fn parse_netscape_cookies_txt(raw: &str) -> Result<String, String> {
         {
             let name = cols[5].trim();
             let value = cols[6].trim();
-            if !name.is_empty() && !value.is_empty() {
+            if !name.is_empty()
+                && !value.is_empty()
+                && !name.chars().any(|c| c.is_control() || c == ';')
+                && !value.chars().any(|c| c.is_control() || c == ';')
+            {
                 pairs.push(format!("{}={}", name, value));
             }
         }
@@ -1152,7 +1200,11 @@ pub fn resolve_plugin_dir() -> Option<PathBuf> {
         }
     }
     if let Some(h) = default_user_home() {
-        let gemini_plugin = h.join(".gemini").join("config").join("plugins").join("zragy");
+        let gemini_plugin = h
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("zragy");
         if gemini_plugin.is_dir() {
             return Some(gemini_plugin);
         }
@@ -1225,7 +1277,10 @@ pub fn mask_account_label(raw: &str) -> String {
         return "account".to_string();
     }
     if let Some((local, domain)) = trimmed.split_once('@') {
-        let local_alnum: Vec<char> = local.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        let local_alnum: Vec<char> = local
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
         let prefix_len = if local_alnum.len() <= 3 { 1 } else { 2 };
         let prefix: String = if local_alnum.is_empty() {
             "u".to_string()
@@ -1260,9 +1315,18 @@ fn compute_skills_signature(
     email: &str,
     desired: &[(String, String, String)],
 ) -> String {
-    let mut parts = vec!["v3".to_string(), active_id.to_string(), mask_account_label(email)];
+    let mut parts = vec![
+        "v3".to_string(),
+        active_id.to_string(),
+        mask_account_label(email),
+    ];
     for (slug, disp, mid) in desired {
-        parts.push(format!("{}:{}:{}", slug, sanitize_skill_display_name(disp), mid));
+        parts.push(format!(
+            "{}:{}:{}",
+            slug,
+            sanitize_skill_display_name(disp),
+            mid
+        ));
     }
     parts.join("|")
 }
@@ -1288,7 +1352,10 @@ pub fn sync_dynamic_model_skills(
     if skills_dir_override.is_none() && !is_real_zragy_home(base) {
         return Ok(0);
     }
-    let skills_dir = match skills_dir_override.map(PathBuf::from).or_else(resolve_skills_dir) {
+    let skills_dir = match skills_dir_override
+        .map(PathBuf::from)
+        .or_else(resolve_skills_dir)
+    {
         Some(d) => d,
         None => return Ok(0),
     };
@@ -1318,7 +1385,10 @@ pub fn sync_dynamic_model_skills(
 
     if let Ok(meta) = fs::symlink_metadata(&skills_dir) {
         if meta.file_type().is_symlink() {
-            return Err(format!("refusing to sync into symlink skills dir {:?}", skills_dir));
+            return Err(format!(
+                "refusing to sync into symlink skills dir {:?}",
+                skills_dir
+            ));
         }
     }
     fs::create_dir_all(&skills_dir)
@@ -1436,9 +1506,12 @@ pub fn sync_dynamic_model_skills_if_changed(base: &Path) -> Result<bool, String>
     let sig = compute_skills_signature(&active_id, &active_email, &desired);
     let stored = fs::read_to_string(skills_sig_path(base)).unwrap_or_default();
     if stored == sig
-        && desired
-            .iter()
-            .all(|(s, _, _)| skills_dir.join(format!("zragy-{}", s)).join("SKILL.md").is_file())
+        && desired.iter().all(|(s, _, _)| {
+            skills_dir
+                .join(format!("zragy-{}", s))
+                .join("SKILL.md")
+                .is_file()
+        })
     {
         return Ok(false);
     }

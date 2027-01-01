@@ -2,8 +2,8 @@
 
 use super::{
     clean_reply_text, collect_generated_images, curl_request, curl_request_meta,
-    fetch_session_meta, is_valid_mode_id, AgentChatOutcome, ChatReply, ClientError,
-    GeneratedImage, CLIENT_CAPABILITIES_IDS,
+    fetch_session_meta, is_valid_mode_id, AgentChatOutcome, ChatReply, ClientError, GeneratedImage,
+    CLIENT_CAPABILITIES_IDS,
 };
 use crate::desktop_login::base64_encode;
 use crate::json::{obj, parse_json, JsonValue};
@@ -25,7 +25,13 @@ pub fn fetch_graphql_xsrf(cookie: &str) -> Result<String, ClientError> {
         false,
     )?;
     let tok = body.trim().trim_matches(|c| c == '\r' || c == '\n');
-    if code != 200 || tok.is_empty() || tok.starts_with('<') || tok.contains('\n') || tok.contains('\r') || tok.len() > 512 {
+    if code != 200
+        || tok.is_empty()
+        || tok.starts_with('<')
+        || tok.contains('\n')
+        || tok.contains('\r')
+        || tok.len() > 512
+    {
         return Err(ClientError::Parse(format!(
             "invalid GraphQL XSRF token response (HTTP {})",
             code
@@ -238,7 +244,11 @@ fn extract_gql_error_code(err: &JsonValue) -> String {
             if let Some(bc) = d
                 .get("metadata")
                 .and_then(|m| m.get("bard_error_code"))
-                .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_u64().map(|n| n.to_string())))
+                .and_then(|v| {
+                    v.as_str()
+                        .map(|s| s.to_string())
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                })
             {
                 return bc;
             }
@@ -593,10 +603,7 @@ pub fn send_agent_chat(
         ("identifiers", identifiers),
     ];
     if is_valid_mode_id(model_id) {
-        req_pairs.push((
-            "requestedModeId",
-            JsonValue::String(model_id.to_string()),
-        ));
+        req_pairs.push(("requestedModeId", JsonValue::String(model_id.to_string())));
     }
     if !mode_cat_enum.is_empty() {
         req_pairs.push((
@@ -699,10 +706,7 @@ pub fn send_agent_chat(
         )));
     }
     if code >= 400 {
-        return Err(ClientError::Parse(format!(
-            "upstream /agent HTTP {}",
-            code
-        )));
+        return Err(ClientError::Parse(format!("upstream /agent HTTP {}", code)));
     }
 
     let reply = parse_graphql_agent_reply(&resp, conv_id, req_id, resp_id)?;
@@ -713,4 +717,3 @@ pub fn send_agent_chat(
         locale: meta.locale,
     })
 }
-

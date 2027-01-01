@@ -29,7 +29,7 @@ impl JsonValue {
 
     pub fn as_u64(&self) -> Option<u64> {
         match self {
-            JsonValue::Number(n) if *n >= 0.0 => Some(*n as u64),
+            JsonValue::Number(n) if n.is_finite() && *n >= 0.0 => Some(*n as u64),
             _ => None,
         }
     }
@@ -218,7 +218,10 @@ impl<'a> Parser<'a> {
             Some(b'[') => self.parse_array(),
             Some(b'{') => self.parse_object(),
             Some(b'-') | Some(b'0'..=b'9') => self.parse_number(),
-            Some(b) => Err(format!("unexpected byte '{}' at offset {}", b as char, self.pos)),
+            Some(b) => Err(format!(
+                "unexpected byte '{}' at offset {}",
+                b as char, self.pos
+            )),
             None => Err("unexpected EOF".to_string()),
         }
     }
@@ -241,7 +244,9 @@ impl<'a> Parser<'a> {
             match b {
                 b'"' => return Ok(out),
                 b'\\' => {
-                    let esc = self.next().ok_or_else(|| "unterminated escape".to_string())?;
+                    let esc = self
+                        .next()
+                        .ok_or_else(|| "unterminated escape".to_string())?;
                     match esc {
                         b'"' => out.push('"'),
                         b'\\' => out.push('\\'),
@@ -342,7 +347,9 @@ impl<'a> Parser<'a> {
         }
         let s = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| "invalid number".to_string())?;
-        let n = s.parse::<f64>().map_err(|_| format!("invalid number '{}'", s))?;
+        let n = s
+            .parse::<f64>()
+            .map_err(|_| format!("invalid number '{}'", s))?;
         Ok(JsonValue::Number(n))
     }
 
