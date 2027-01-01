@@ -164,7 +164,8 @@ bootstrap_binaries() {
         return 1
     fi
 
-    trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
+    TMP_WORK=""
+    trap 'rm -rf "$LOCK_DIR" ${TMP_WORK:+"$TMP_WORK"} 2>/dev/null || true' EXIT INT TERM
 
     # Re-check cache after acquiring lock
     if [ -x "$CACHE_BIN/zragy$EXE" ] && [ -x "$CACHE_BIN/zragy-hook$EXE" ] && [ -x "$CACHE_BIN/zragy-mcp$EXE" ]; then

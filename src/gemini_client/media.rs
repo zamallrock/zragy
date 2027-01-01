@@ -146,6 +146,30 @@ fn compress_video_for_upload(src: &Path, orig_len: u64) -> Option<PathBuf> {
     } else {
         src.to_path_buf()
     };
+    let run_with_timeout = |cmd: &mut Command, timeout: std::time::Duration| -> bool {
+        let Ok(mut child) = cmd.spawn() else {
+            return false;
+        };
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return false;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+            }
+        }
+    };
     let run_pass = |fps_args: &[&str], vf: &str| -> bool {
         let mut cmd = Command::new("ffmpeg");
         cmd.arg("-nostdin")
@@ -179,7 +203,7 @@ fn compress_video_for_upload(src: &Path, orig_len: u64) -> Option<PathBuf> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        cmd.status().map(|s| s.success()).unwrap_or(false)
+        run_with_timeout(&mut cmd, std::time::Duration::from_secs(60))
     };
 
     let ok = run_pass(&["-fps_mode", "vfr"], "scale='min(360,iw)':-2")
@@ -440,7 +464,10 @@ pub fn is_allowed_google_media_url(url: &str) -> bool {
     if url.is_empty() || !url.starts_with("https://") {
         return false;
     }
-    if url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '@' || c == '\\') {
+    if url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '@' || c == '\\')
+    {
         return false;
     }
     let rest = &url["https://".len()..];
@@ -505,16 +532,8 @@ pub fn upload_file(cookie: &str, file_path: &str) -> Result<UploadedFile, Client
     };
     let (upload_path_buf, upload_len, mime, filename) = if let Some(ref comp) = _temp_guard.0 {
         let comp_len = fs::metadata(comp).map(|m| m.len()).unwrap_or(len);
-        let stem = p
-            .file_stem()
-            .and_then(|n| n.to_str())
-            .unwrap_or("video");
-        (
-            comp.clone(),
-            comp_len,
-            "video/mp4",
-            format!("{}.mp4", stem),
-        )
+        let stem = p.file_stem().and_then(|n| n.to_str()).unwrap_or("video");
+        (comp.clone(), comp_len, "video/mp4", format!("{}.mp4", stem))
     } else {
         let fname = p
             .file_name()
@@ -554,16 +573,28 @@ pub fn upload_file(cookie: &str, file_path: &str) -> Result<UploadedFile, Client
     cfg.push_str("write-out = \"\\n__ZRAGY_HTTP__:%{http_code}\"\n");
     cfg.push_str("user-agent = \"Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36\"\n");
     if !cookie.trim().is_empty() {
-        cfg.push_str(&format!("header = \"Cookie: {}\"\n", curl_escape_cfg(cookie)));
+        cfg.push_str(&format!(
+            "header = \"Cookie: {}\"\n",
+            curl_escape_cfg(cookie)
+        ));
     }
     cfg.push_str("header = \"Push-ID: feeds/mcudyrk2a4khkz\"\n");
     cfg.push_str("header = \"X-Goog-Upload-Command: upload, finalize\"\n");
     cfg.push_str("header = \"X-Goog-Upload-Protocol: raw\"\n");
-    cfg.push_str(&format!("header = \"X-Goog-Upload-Header-Content-Length: {}\"\n", upload_len));
-    cfg.push_str(&format!("header = \"X-Goog-Upload-Header-Content-Type: {}\"\n", mime));
+    cfg.push_str(&format!(
+        "header = \"X-Goog-Upload-Header-Content-Length: {}\"\n",
+        upload_len
+    ));
+    cfg.push_str(&format!(
+        "header = \"X-Goog-Upload-Header-Content-Type: {}\"\n",
+        mime
+    ));
     cfg.push_str("header = \"Origin: https://gemini.google.com\"\n");
     cfg.push_str("header = \"Referer: https://gemini.google.com/\"\n");
-    cfg.push_str(&format!("data-binary = \"@{}\"\n", curl_escape_cfg(&upload_path_str)));
+    cfg.push_str(&format!(
+        "data-binary = \"@{}\"\n",
+        curl_escape_cfg(&upload_path_str)
+    ));
 
     let mut cmd = Command::new("curl");
     cmd.arg("-q").arg("--config").arg("-");
@@ -594,7 +625,10 @@ pub fn upload_file(cookie: &str, file_path: &str) -> Result<UploadedFile, Client
     let marker = "\n__ZRAGY_HTTP__:";
     let (body, code) = if let Some(idx) = full.rfind(marker) {
         let code_str = full[idx + marker.len()..].trim();
-        (full[..idx].trim().to_string(), code_str.parse::<u16>().unwrap_or(0))
+        (
+            full[..idx].trim().to_string(),
+            code_str.parse::<u16>().unwrap_or(0),
+        )
     } else {
         (full.trim().to_string(), 0)
     };
@@ -648,6 +682,7 @@ fn download_google_media_to_tmp(
     initial_url: &str,
     tmp_path: &Path,
     max_time_secs: u64,
+    max_filesize_bytes: u64,
     label: &str,
 ) -> Result<u16, ClientError> {
     let mut current_url = initial_url.to_string();
@@ -656,7 +691,10 @@ fn download_google_media_to_tmp(
         if !is_allowed_google_media_url(&current_url) {
             let _ = fs::remove_file(tmp_path);
             let msg = if hop == 0 {
-                format!("{} download blocked for security: disallowed URL host", label)
+                format!(
+                    "{} download blocked for security: disallowed URL host",
+                    label
+                )
             } else {
                 format!(
                     "{} redirect blocked for security: disallowed URL host",
@@ -666,12 +704,31 @@ fn download_google_media_to_tmp(
             return Err(ClientError::Network(msg));
         }
 
+        // Pre-create tmp file with 0600 before curl writes so bytes are never world-readable.
+        let _ = fs::remove_file(tmp_path);
+        {
+            let mut oo = fs::OpenOptions::new();
+            oo.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                oo.mode(0o600);
+            }
+            if let Err(e) = oo.open(tmp_path) {
+                return Err(ClientError::Network(format!(
+                    "create tmp {} file failed: {}",
+                    label, e
+                )));
+            }
+        }
+
         let mut cfg = String::new();
         cfg.push_str(&format!("url = \"{}\"\n", curl_escape_cfg(&current_url)));
         cfg.push_str("silent\n");
         cfg.push_str("show-error\n");
         cfg.push_str("proto = \"=https\"\n");
         cfg.push_str(&format!("max-time = {}\n", max_time_secs));
+        cfg.push_str(&format!("max-filesize = {}\n", max_filesize_bytes));
         cfg.push_str(&format!("output = \"{}\"\n", curl_escape_cfg(&tmp_str)));
         cfg.push_str("write-out = \"%{http_code}|%{redirect_url}\"\n");
         cfg.push_str("user-agent = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n");
@@ -690,9 +747,9 @@ fn download_google_media_to_tmp(
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| ClientError::Network(format!("spawn curl {} download failed: {}", label, e)))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            ClientError::Network(format!("spawn curl {} download failed: {}", label, e))
+        })?;
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(cfg.as_bytes());
         }
@@ -703,7 +760,10 @@ fn download_google_media_to_tmp(
         set_file_mode_0600(tmp_path);
         if !out.status.success() {
             let _ = fs::remove_file(tmp_path);
-            return Err(ClientError::Network(format!("{} HTTP download failed", label)));
+            return Err(ClientError::Network(format!(
+                "{} HTTP download failed",
+                label
+            )));
         }
         let meta = String::from_utf8_lossy(&out.stdout).to_string();
         let (code_str, redir_str) = meta.trim().split_once('|').unwrap_or((meta.trim(), ""));
@@ -722,7 +782,10 @@ fn download_google_media_to_tmp(
         return Ok(code);
     }
     let _ = fs::remove_file(tmp_path);
-    Err(ClientError::Network(format!("{} download too many redirects", label)))
+    Err(ClientError::Network(format!(
+        "{} download too many redirects",
+        label
+    )))
 }
 
 pub fn download_generated_image(
@@ -750,8 +813,14 @@ pub fn download_generated_image(
 
     for (attempt, target_url) in candidates.iter().enumerate() {
         let tmp_path = out_dir.join(format!(".zragy-tmp-{}-{}-{}.bin", ts, index, attempt));
-        let code = match download_google_media_to_tmp(&min_cookie, target_url, &tmp_path, 30, "image")
-        {
+        let code = match download_google_media_to_tmp(
+            &min_cookie,
+            target_url,
+            &tmp_path,
+            30,
+            25 * 1024 * 1024,
+            "image",
+        ) {
             Ok(c) => c,
             Err(e) => {
                 last_err = e.to_string();
@@ -759,21 +828,29 @@ pub fn download_generated_image(
             }
         };
         if code == 200 {
-            if let Ok(bytes) = fs::read(&tmp_path) {
-                if let Some(ext) = detect_image_ext(&bytes) {
+            let mut hdr = [0u8; 16];
+            let read_len = fs::File::open(&tmp_path)
+                .and_then(|mut f| std::io::Read::read(&mut f, &mut hdr))
+                .unwrap_or(0);
+            let file_len = fs::metadata(&tmp_path).map(|m| m.len()).unwrap_or(0);
+            if read_len > 0 {
+                if let Some(ext) = detect_image_ext(&hdr[..read_len]) {
                     let final_path = out_dir.join(format!("zragy-img-{}-{}.{}", ts, index, ext));
                     if fs::rename(&tmp_path, &final_path).is_ok() {
                         set_file_mode_0600(&final_path);
                         return Ok(final_path);
                     }
-                    // Fallback copy if cross-device rename fails.
-                    if fs::write(&final_path, &bytes).is_ok() {
+                    // Fallback copy if cross-device rename fails (avoid full RAM read).
+                    if fs::copy(&tmp_path, &final_path).is_ok() {
                         set_file_mode_0600(&final_path);
                         let _ = fs::remove_file(&tmp_path);
                         return Ok(final_path);
                     }
                 } else {
-                    last_err = format!("downloaded content is not a valid image ({} bytes)", bytes.len());
+                    last_err = format!(
+                        "downloaded content is not a valid image ({} bytes)",
+                        file_len
+                    );
                 }
             }
         } else {
@@ -785,20 +862,18 @@ pub fn download_generated_image(
     Err(ClientError::Network(last_err))
 }
 
-
 fn collect_veo_video_candidates(val: &JsonValue, contrib: &mut Vec<String>, lh3: &mut Vec<String>) {
     match val {
         JsonValue::String(s) => {
-            if s.starts_with("https://contribution.usercontent.google.com/download") {
-                if !contrib.iter().any(|u| u == s) {
-                    contrib.push(s.clone());
-                }
-            } else if s.starts_with("https://lh3.googleusercontent.com/gg/")
-                || s.starts_with("https://lh3.googleusercontent.com/gg-dl/")
+            if s.starts_with("https://contribution.usercontent.google.com/download")
+                && !contrib.iter().any(|u| u == s)
             {
-                if !lh3.iter().any(|u| u == s) {
-                    lh3.push(s.clone());
-                }
+                contrib.push(s.clone());
+            } else if (s.starts_with("https://lh3.googleusercontent.com/gg/")
+                || s.starts_with("https://lh3.googleusercontent.com/gg-dl/"))
+                && !lh3.iter().any(|u| u == s)
+            {
+                lh3.push(s.clone());
             }
         }
         JsonValue::Array(arr) => {
@@ -837,8 +912,14 @@ fn download_veo_mp4(
             continue;
         }
         let tmp_path = out_dir.join(format!(".zragy-veo-tmp-{}-{}.bin", ts, idx));
-        let code = match download_google_media_to_tmp(&min_cookie, target_url, &tmp_path, 90, "video")
-        {
+        let code = match download_google_media_to_tmp(
+            &min_cookie,
+            target_url,
+            &tmp_path,
+            90,
+            100 * 1024 * 1024,
+            "video",
+        ) {
             Ok(c) => c,
             Err(e) => {
                 last_err = e.to_string();
@@ -846,20 +927,25 @@ fn download_veo_mp4(
             }
         };
         if code == 200 {
-            if let Ok(bytes) = fs::read(&tmp_path) {
-                if is_valid_mp4(&bytes) {
+            let mut hdr = [0u8; 16];
+            let read_len = fs::File::open(&tmp_path)
+                .and_then(|mut f| std::io::Read::read(&mut f, &mut hdr))
+                .unwrap_or(0);
+            let file_len = fs::metadata(&tmp_path).map(|m| m.len()).unwrap_or(0);
+            if read_len > 0 {
+                if is_valid_mp4(&hdr[..read_len]) {
                     let final_path = out_dir.join(format!("zragy-veo-{}.mp4", ts));
                     if fs::rename(&tmp_path, &final_path).is_ok() {
                         set_file_mode_0600(&final_path);
                         return Ok(final_path);
                     }
-                    if fs::write(&final_path, &bytes).is_ok() {
+                    if fs::copy(&tmp_path, &final_path).is_ok() {
                         set_file_mode_0600(&final_path);
                         let _ = fs::remove_file(&tmp_path);
                         return Ok(final_path);
                     }
                 } else {
-                    last_err = format!("candidate {} is not a valid MP4 ({} bytes)", idx, bytes.len());
+                    last_err = format!("candidate {} is not a valid MP4 ({} bytes)", idx, file_len);
                 }
             }
         } else {
@@ -1042,13 +1128,37 @@ pub fn extract_video_thumbnail(mp4_path: &Path, out_dir: &Path) -> Option<PathBu
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        if let Ok(status) = cmd.status() {
-            if status.success() {
-                if let Ok(bytes) = fs::read(&thumb_path) {
-                    if !bytes.is_empty() && detect_image_ext(&bytes).is_some() {
-                        set_file_mode_0600(&thumb_path);
-                        return Some(thumb_path);
+        let ok = if let Ok(mut child) = cmd.spawn() {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status.success(),
+                    Ok(None) => {
+                        if std::time::Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break false;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(80));
                     }
+                    Err(_) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break false;
+                    }
+                }
+            }
+        } else {
+            false
+        };
+        if ok {
+            let mut hdr = [0u8; 16];
+            if let Ok(read_len) =
+                fs::File::open(&thumb_path).and_then(|mut f| std::io::Read::read(&mut f, &mut hdr))
+            {
+                if read_len > 0 && detect_image_ext(&hdr[..read_len]).is_some() {
+                    set_file_mode_0600(&thumb_path);
+                    return Some(thumb_path);
                 }
             }
         }
@@ -1080,7 +1190,7 @@ pub fn poll_and_download_video_to(
         ));
     }
     let start = std::time::Instant::now();
-    let deadline = std::time::Duration::from_secs(max_wait_secs);
+    let deadline = std::time::Duration::from_secs(max_wait_secs.min(600));
 
     loop {
         let meta = fetch_session_meta(cookie)?;
@@ -1250,4 +1360,3 @@ pub fn poll_and_download_video_to(
         std::thread::sleep(std::time::Duration::from_secs(8));
     }
 }
-

@@ -2,8 +2,9 @@
 
 use crate::doctor::run_doctor;
 use crate::gemini_client::{
-    ensure_fresh_account_cookie, is_gemini_generic_error_reply, looks_like_image_request_with_media,
-    pick_model, send_chat_auto, ClientError, GeneratedImage, FEATURE_MODE_NANO_BANANA,
+    ensure_fresh_account_cookie, is_gemini_generic_error_reply,
+    looks_like_image_request_with_media, pick_model, send_chat_auto, ClientError, GeneratedImage,
+    FEATURE_MODE_NANO_BANANA,
 };
 use crate::json::{obj, parse_json, JsonValue};
 use crate::storage::{
@@ -51,7 +52,17 @@ fn has_file_extension(lower: &str, ext: &str) -> bool {
         let next_ok = end == lower.len()
             || matches!(
                 lower.as_bytes()[end],
-                b' ' | b'\t' | b'\n' | b'\r' | b')' | b']' | b',' | b':' | b'"' | b'\'' | b'`' | b'?'
+                b' ' | b'\t'
+                    | b'\n'
+                    | b'\r'
+                    | b')'
+                    | b']'
+                    | b','
+                    | b':'
+                    | b'"'
+                    | b'\''
+                    | b'`'
+                    | b'?'
             );
         if prev_ok && next_ok {
             return true;
@@ -107,8 +118,8 @@ pub fn looks_like_local_exec(prompt: &str) -> bool {
         return true;
     }
     let exts = [
-        ".rs", ".toml", ".json", ".md", ".sh", ".cmd", ".py", ".js", ".ts", ".java", ".kt",
-        ".yml", ".yaml", ".xml", ".apk", ".zip",
+        ".rs", ".toml", ".json", ".md", ".sh", ".cmd", ".py", ".js", ".ts", ".java", ".kt", ".yml",
+        ".yaml", ".xml", ".apk", ".zip",
     ];
     if exts.iter().any(|e| has_file_extension(&lower, e)) {
         return true;
@@ -141,10 +152,7 @@ pub fn parse_handoff_marker(text: &str) -> Option<String> {
         // NOT backtick-quoted inline prose like `` `[[ZRAGY_HANDOFF_LOCAL]]` is used when... ``.
         let prefix_after = trimmed_line
             .strip_prefix(HANDOFF_MARKER)
-            .or_else(|| {
-                trimmed_line
-                    .strip_prefix(&format!("**{}**", HANDOFF_MARKER))
-            });
+            .or_else(|| trimmed_line.strip_prefix(&format!("**{}**", HANDOFF_MARKER)));
         if let Some(after_marker) = prefix_after {
             let first_ch = after_marker.chars().next();
             if matches!(first_ch, Some(c) if c.is_whitespace() || c == ':' || c == '-') {
@@ -286,7 +294,9 @@ fn redact_pem_blocks(input: &str) -> String {
     while let Some(pos) = rest.find("-----BEGIN ") {
         out.push_str(&rest[..pos]);
         let after_begin = &rest[pos..];
-        let hdr_end = after_begin.find("-----").map(|_| &after_begin["-----BEGIN ".len()..]);
+        let hdr_end = after_begin
+            .find("-----")
+            .map(|_| &after_begin["-----BEGIN ".len()..]);
         let is_priv = hdr_end
             .and_then(|s| s.find("-----").map(|e| s[..e].contains("PRIVATE KEY")))
             .unwrap_or(false);
@@ -387,9 +397,7 @@ fn redact_prefixed_tokens(input: &str) -> String {
             }
 
             // Bearer <token>=16+
-            if i + 7 <= bytes.len()
-                && bytes[i..i + 7].eq_ignore_ascii_case(b"bearer ")
-            {
+            if i + 7 <= bytes.len() && bytes[i..i + 7].eq_ignore_ascii_case(b"bearer ") {
                 let mut k = i + 7;
                 while k < bytes.len() && bytes[k] == b' ' {
                     k += 1;
@@ -436,7 +444,9 @@ fn redact_prefixed_tokens(input: &str) -> String {
             }
         }
 
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -473,7 +483,17 @@ fn redact_url_credentials(input: &str) -> String {
             while j < bytes.len()
                 && !matches!(
                     bytes[j],
-                    b'/' | b'?' | b'#' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'`' | b')' | b'>'
+                    b'/' | b'?'
+                        | b'#'
+                        | b' '
+                        | b'\t'
+                        | b'\r'
+                        | b'\n'
+                        | b'"'
+                        | b'\''
+                        | b'`'
+                        | b')'
+                        | b'>'
                 )
             {
                 j += 1;
@@ -510,7 +530,18 @@ fn redact_url_credentials(input: &str) -> String {
                     while val_end < bytes.len()
                         && !matches!(
                             bytes[val_end],
-                            b'&' | b'#' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'`' | b')' | b'>' | b',' | b';'
+                            b'&' | b'#'
+                                | b' '
+                                | b'\t'
+                                | b'\r'
+                                | b'\n'
+                                | b'"'
+                                | b'\''
+                                | b'`'
+                                | b')'
+                                | b'>'
+                                | b','
+                                | b';'
                         )
                     {
                         val_end += 1;
@@ -530,7 +561,9 @@ fn redact_url_credentials(input: &str) -> String {
             }
         }
 
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -579,7 +612,9 @@ fn kv_prev_boundary_ok(bytes: &[u8], i: usize) -> (bool, Option<u8>) {
 }
 
 fn is_placeholder_secret(val: &str) -> bool {
-    let trimmed = val.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`');
+    let trimmed = val
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'' || c == '`');
     let lower = trimmed.to_ascii_lowercase();
     trimmed.len() < 6
         || lower.starts_with("your_")
@@ -651,9 +686,7 @@ fn redact_cookie_and_kv(input: &str) -> String {
             for &name in COOKIE_NAMES {
                 if bytes[i..].starts_with(name.as_bytes()) {
                     let after = i + name.len();
-                    if after < bytes.len()
-                        && matches!(bytes[after], b'=' | b':' | b'\t')
-                    {
+                    if after < bytes.len() && matches!(bytes[after], b'=' | b':' | b'\t') {
                         let sep = bytes[after] as char;
                         let mut val_start = after + 1;
                         while val_start < bytes.len() && bytes[val_start] == b' ' {
@@ -663,7 +696,17 @@ fn redact_cookie_and_kv(input: &str) -> String {
                         while val_end < bytes.len()
                             && !matches!(
                                 bytes[val_end],
-                                b';' | b'&' | b'#' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'`' | b',' | b')'
+                                b';' | b'&'
+                                    | b'#'
+                                    | b' '
+                                    | b'\t'
+                                    | b'\r'
+                                    | b'\n'
+                                    | b'"'
+                                    | b'\''
+                                    | b'`'
+                                    | b','
+                                    | b')'
                             )
                         {
                             val_end += 1;
@@ -711,7 +754,9 @@ fn redact_cookie_and_kv(input: &str) -> String {
                 {
                     val_start += 1;
                 }
-                if val_start >= bytes.len() || bytes[val_start] == b'\n' || bytes[val_start] == b'\r'
+                if val_start >= bytes.len()
+                    || bytes[val_start] == b'\n'
+                    || bytes[val_start] == b'\r'
                 {
                     continue;
                 }
@@ -724,7 +769,10 @@ fn redact_cookie_and_kv(input: &str) -> String {
                 };
 
                 // Full-line/full-field redaction for Cookie / Set-Cookie headers and Authorization headers.
-                let is_full_header = matches!(key, "COOKIE" | "SET_COOKIE" | "AUTHORIZATION" | "PROXY_AUTHORIZATION");
+                let is_full_header = matches!(
+                    key,
+                    "COOKIE" | "SET_COOKIE" | "AUTHORIZATION" | "PROXY_AUTHORIZATION"
+                );
                 let mut val_end = val_start;
                 while val_end < bytes.len() {
                     let b = bytes[val_end];
@@ -784,7 +832,9 @@ fn redact_cookie_and_kv(input: &str) -> String {
                 continue;
             }
         }
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -965,7 +1015,14 @@ pub fn extract_transcript_context_since(
                             .to_ascii_lowercase();
                         if matches!(
                             first.as_str(),
-                            "status" | "doctor" | "reset" | "login" | "logout" | "save" | "setup" | "off"
+                            "status"
+                                | "doctor"
+                                | "reset"
+                                | "login"
+                                | "logout"
+                                | "save"
+                                | "setup"
+                                | "off"
                         ) {
                             continue;
                         }
@@ -1241,7 +1298,8 @@ pub fn extract_latest_user_media(transcript_path: &str) -> Vec<String> {
     extract_latest_user_media_for_prompt(transcript_path, None)
 }
 
-pub const DEFAULT_MEDIA_PROMPT: &str = "Analyze the attached file(s) and summarize or describe their content.";
+pub const DEFAULT_MEDIA_PROMPT: &str =
+    "Analyze the attached file(s) and summarize or describe their content.";
 pub const DEFAULT_BANANA_MEDIA_PROMPT: &str = "Create a high-quality refined variation based on the attached reference image, preserving the subject, composition, and visual style.";
 
 pub fn extract_input_media(input: &JsonValue, transcript_path: &str) -> Vec<String> {
@@ -1361,13 +1419,8 @@ fn execute_direct_relay_turn(
             switched_account,
         );
         let ctx_owned = if needs_ctx {
-            let (c, s) = extract_transcript_context_since(
-                transcript_path,
-                prompt,
-                effective_after,
-                8,
-                5000,
-            );
+            let (c, s) =
+                extract_transcript_context_since(transcript_path, prompt, effective_after, 8, 5000);
             if s > seen_step {
                 seen_step = s;
             }
@@ -1401,7 +1454,7 @@ fn execute_direct_relay_turn(
             use_req,
             use_resp,
             &ctx_for_call,
-            &media_files,
+            media_files,
             feature_mode,
             "auto",
         );
@@ -1461,7 +1514,7 @@ fn execute_direct_relay_turn(
                 "",
                 "",
                 &retry_prefix,
-                &media_files,
+                media_files,
                 feature_mode,
                 "auto",
             );
@@ -1476,10 +1529,11 @@ fn execute_direct_relay_turn(
                 {
                     if looks_like_image_request_with_media(prompt, !media_files.is_empty()) {
                         let had_bound_conv = !use_conv.is_empty();
-                        let mut retry_res: Option<(
+                        type RetryCallResult = (
                             Result<(crate::gemini_client::ChatReply, &'static str), ClientError>,
                             bool,
-                        )> = None;
+                        );
+                        let mut retry_res: Option<RetryCallResult> = None;
                         if had_bound_conv {
                             let r1 = send_chat_auto(
                                 base,
@@ -1572,9 +1626,8 @@ fn execute_direct_relay_turn(
                                 let _ = save_relay(base, state);
 
                                 let mut out_text = retry_reply.text;
-                                out_text.push_str(&format_preview_images_markdown(
-                                    &retry_reply.images,
-                                ));
+                                out_text
+                                    .push_str(&format_preview_images_markdown(&retry_reply.images));
                                 out_text.push_str(&format!(
                                     "\n\n> [ZRagy | {} -> banana | /{} | 0 Antigravity tokens]",
                                     state.model, retry_transport
@@ -1582,11 +1635,8 @@ fn execute_direct_relay_turn(
                                 return Ok(DirectRelayOutcome::Reply(out_text));
                             }
                             Some((Err(ClientError::RateLimited429(m)), _)) => {
-                                let _ = mark_rate_limited_429(
-                                    base,
-                                    &mut accounts[idx],
-                                    15 * 60 * 1000,
-                                );
+                                let _ =
+                                    mark_rate_limited_429(base, &mut accounts[idx], 15 * 60 * 1000);
                                 last_err = format!("Rate limit 429: {}", m);
                                 continue;
                             }
@@ -1644,11 +1694,8 @@ fn execute_direct_relay_turn(
                                 }
                             }
                             Err(ClientError::RateLimited429(m)) => {
-                                let _ = mark_rate_limited_429(
-                                    base,
-                                    &mut accounts[idx],
-                                    15 * 60 * 1000,
-                                );
+                                let _ =
+                                    mark_rate_limited_429(base, &mut accounts[idx], 15 * 60 * 1000);
                                 last_err = format!("Rate limit 429: {}", m);
                                 continue;
                             }
@@ -1676,7 +1723,8 @@ fn execute_direct_relay_turn(
                             let latest = latest_transcript_step_index(transcript_path);
                             if latest > 0 && latest < state.last_synced_step_index {
                                 state.last_synced_step_index = latest;
-                                state.min_context_step_index = state.min_context_step_index.min(latest);
+                                state.min_context_step_index =
+                                    state.min_context_step_index.min(latest);
                             } else {
                                 state.last_synced_step_index =
                                     state.last_synced_step_index.max(seen_step).max(latest);
@@ -1936,7 +1984,8 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             return hook_result(vec![system_step("", Some(msg))], true);
         }
 
-        if cmd == "/zragy-status" || (cmd == "/zragy" && rest_first.eq_ignore_ascii_case("status")) {
+        if cmd == "/zragy-status" || (cmd == "/zragy" && rest_first.eq_ignore_ascii_case("status"))
+        {
             let active_acc = pick_ready_account(&accounts, &cfg.active_account_id, now);
             let acc_label = active_acc
                 .map(|a| {
@@ -1978,7 +2027,8 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
             return hook_result(vec![system_step("", Some(&md))], true);
         }
 
-        if cmd == "/zragy-doctor" || (cmd == "/zragy" && rest_first.eq_ignore_ascii_case("doctor")) {
+        if cmd == "/zragy-doctor" || (cmd == "/zragy" && rest_first.eq_ignore_ascii_case("doctor"))
+        {
             let check_net = rest
                 .split_whitespace()
                 .any(|t| t.eq_ignore_ascii_case("--network") || t.eq_ignore_ascii_case("network"));
@@ -2085,7 +2135,10 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                         hook_result(vec![system_step("", Some(&msg))], true)
                     }
                     Err(e) => hook_result(
-                        vec![system_step("", Some(&format!("ZRagy logout failed: {}", e)))],
+                        vec![system_step(
+                            "",
+                            Some(&format!("ZRagy logout failed: {}", e)),
+                        )],
                         true,
                     ),
                 };
@@ -2121,9 +2174,11 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                     let _ = sync_dynamic_model_skills(base, None);
                     let remaining = load_accounts(base);
                     let new_cfg = load_config(base);
-                    let new_active = pick_ready_account(&remaining, &new_cfg.active_account_id, now)
-                        .or_else(|| remaining.first());
-                    let matched_session = (!state.account_id.is_empty() && state.account_id == target.id)
+                    let new_active =
+                        pick_ready_account(&remaining, &new_cfg.active_account_id, now)
+                            .or_else(|| remaining.first());
+                    let matched_session = (!state.account_id.is_empty()
+                        && state.account_id == target.id)
                         || (!state.account_email.is_empty()
                             && (state.account_email.eq_ignore_ascii_case(&target.email)
                                 || state.account_email == target.id));
@@ -2132,9 +2187,7 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                         state.parent_request_id.clear();
                         state.parent_response_id.clear();
                         state.last_preview_media.clear();
-                        state.account_id = new_active
-                            .map(account_identity_key)
-                            .unwrap_or_default();
+                        state.account_id = new_active.map(account_identity_key).unwrap_or_default();
                         state.account_email = new_active
                             .map(|a| {
                                 if a.email.is_empty() {
@@ -2168,7 +2221,10 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                     hook_result(vec![system_step("", Some(&msg))], true)
                 }
                 Err(e) => hook_result(
-                    vec![system_step("", Some(&format!("ZRagy logout failed: {}", e)))],
+                    vec![system_step(
+                        "",
+                        Some(&format!("ZRagy logout failed: {}", e)),
+                    )],
                     true,
                 ),
             };
@@ -2199,11 +2255,9 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
         }
         let _ = save_relay(base, &state);
 
-        let has_ready_account = pick_ready_account(&accounts, &cfg.active_account_id, now).is_some();
-        if !is_veo
-            && direct_hook_enabled()
-            && has_ready_account
-        {
+        let has_ready_account =
+            pick_ready_account(&accounts, &cfg.active_account_id, now).is_some();
+        if !is_veo && direct_hook_enabled() && has_ready_account {
             if rest.is_empty() && input_media.is_empty() {
                 let msg = if is_banana {
                     "ZRagy mode: Nano Banana 3 ON (direct 0-token). Kirim prompt gambar/edit berikutnya; hasil tampil sebagai preview dan bisa disimpan ke Galeri dengan `/zragy save`.".to_string()
@@ -2240,7 +2294,8 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                         "{}".to_string()
                     } else {
                         let instr = format_fenced_handoff_instruction(&note);
-                        let user_notice = "ZRagy handing off this request to the local Antigravity agent.";
+                        let user_notice =
+                            "ZRagy handing off this request to the local Antigravity agent.";
                         hook_result(vec![system_step(&instr, Some(user_notice))], false)
                     }
                 }
@@ -2320,17 +2375,17 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
 
     if state.relay_enabled {
         if is_other_slash_command(last_input) || looks_like_local_exec(last_input) {
-            if (!state.gemini_conversation_id.is_empty() || state.last_synced_step_index > 0) && !state.dirty_since_off {
+            if (!state.gemini_conversation_id.is_empty() || state.last_synced_step_index > 0)
+                && !state.dirty_since_off
+            {
                 state.dirty_since_off = true;
                 let _ = save_relay(base, &state);
             }
             return "{}".to_string();
         }
-        let has_ready_account = pick_ready_account(&accounts, &cfg.active_account_id, now).is_some();
-        if state.model != "veo"
-            && direct_hook_enabled()
-            && has_ready_account
-        {
+        let has_ready_account =
+            pick_ready_account(&accounts, &cfg.active_account_id, now).is_some();
+        if state.model != "veo" && direct_hook_enabled() && has_ready_account {
             let effective_prompt = if last_input.is_empty() {
                 if state.model == "banana" {
                     DEFAULT_BANANA_MEDIA_PROMPT
@@ -2356,7 +2411,8 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
                         "{}".to_string()
                     } else {
                         let instr = format_fenced_handoff_instruction(&note);
-                        let user_notice = "ZRagy handing off this request to the local Antigravity agent.";
+                        let user_notice =
+                            "ZRagy handing off this request to the local Antigravity agent.";
                         hook_result(vec![system_step(&instr, Some(user_notice))], false)
                     }
                 }
@@ -2398,7 +2454,9 @@ pub fn handle_pre_invocation(base: &Path, stdin_json: &str) -> String {
     }
 
     // Relay OFF: if already bound to a Gemini Web conversation, mark dirty for next resume.
-    if (!state.gemini_conversation_id.is_empty() || state.last_synced_step_index > 0) && !state.dirty_since_off {
+    if (!state.gemini_conversation_id.is_empty() || state.last_synced_step_index > 0)
+        && !state.dirty_since_off
+    {
         state.dirty_since_off = true;
         let _ = save_relay(base, &state);
     }

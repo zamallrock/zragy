@@ -125,7 +125,10 @@ fn int_prop(description: &str, default: f64, min: f64, max: f64) -> JsonValue {
 fn str_array_prop(description: &str) -> JsonValue {
     obj(vec![
         ("type", JsonValue::String("array".to_string())),
-        ("items", obj(vec![("type", JsonValue::String("string".to_string()))])),
+        (
+            "items",
+            obj(vec![("type", JsonValue::String("string".to_string()))]),
+        ),
         ("description", JsonValue::String(description.to_string())),
     ])
 }
@@ -520,7 +523,10 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 ("model", JsonValue::String(relay.model)),
                 ("effort", JsonValue::String(relay.effort)),
                 ("transport", JsonValue::String(relay.last_transport)),
-                ("gemini_conversation_id", JsonValue::String(relay.gemini_conversation_id)),
+                (
+                    "gemini_conversation_id",
+                    JsonValue::String(relay.gemini_conversation_id),
+                ),
                 ("dirty_since_off", JsonValue::Bool(relay.dirty_since_off)),
                 ("accounts_total", JsonValue::Number(accounts.len() as f64)),
                 (
@@ -563,7 +569,10 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                                 ("email", JsonValue::String(a.email.clone())),
                                 ("status", JsonValue::String(status.to_string())),
                                 ("requests_today", JsonValue::Number(a.requests_today as f64)),
-                                ("models_count", JsonValue::Number(a.available_models.len() as f64)),
+                                (
+                                    "models_count",
+                                    JsonValue::Number(a.available_models.len() as f64),
+                                ),
                                 ("agent_supported", JsonValue::Bool(a.agent_supported)),
                             ])
                         })
@@ -626,8 +635,10 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                         desktop_browser_login(base, timeout_secs)
                     };
                     match res {
-                        Ok(outcome) => text_result(&outcome.to_json_value().to_json_pretty(), false),
-                        Err(e) => text_result(&e, true),
+                        Ok(outcome) => {
+                            text_result(&outcome.to_json_value().to_json_pretty(), false)
+                        }
+                        Err(e) => text_result(&crate::hook_logic::redact_sensitive_text(&e), true),
                     }
                 }
                 _ => text_result(&format!("Unknown action: {}", action), true),
@@ -640,7 +651,10 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 .unwrap_or("list");
             let mut cfg = load_config(base);
             if action == "set" {
-                let model = args.get("model").and_then(|v| v.as_str()).unwrap_or("auto-best");
+                let model = args
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("auto-best");
                 cfg.default_model = model.to_string();
                 return match save_config(base, &cfg) {
                     Ok(_) => text_result(&format!("Default model set to {}", model), false),
@@ -680,7 +694,10 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                                 ("email", JsonValue::String(acc.email.clone())),
                                 ("ok", JsonValue::Bool(true)),
                                 ("agent_supported", JsonValue::Bool(acc.agent_supported)),
-                                ("models_count", JsonValue::Number(acc.available_models.len() as f64)),
+                                (
+                                    "models_count",
+                                    JsonValue::Number(acc.available_models.len() as f64),
+                                ),
                             ]));
                             synced += 1;
                         }
@@ -689,7 +706,12 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                                 ("id", JsonValue::String(acc.id.clone())),
                                 ("email", JsonValue::String(acc.email.clone())),
                                 ("ok", JsonValue::Bool(false)),
-                                ("error", JsonValue::String(e.to_string())),
+                                (
+                                    "error",
+                                    JsonValue::String(crate::hook_logic::redact_sensitive_text(
+                                        &e.to_string(),
+                                    )),
+                                ),
                             ]));
                         }
                     }
@@ -728,14 +750,14 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
         }
         "zragy_relay_chat" | "zragy_task_start" | "zragy_generate_image" => {
             let is_banana_tool = name == "zragy_generate_image";
-            let session_key = args
-                .get("session_key")
-                .and_then(|v| v.as_str())
-                .unwrap_or(if is_banana_tool {
-                    "banana-standalone"
-                } else {
-                    "task-standalone"
-                });
+            let session_key =
+                args.get("session_key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(if is_banana_tool {
+                        "banana-standalone"
+                    } else {
+                        "task-standalone"
+                    });
             let mut files: Vec<String> = Vec::new();
             if let Some(arr) = args.get("files").and_then(|v| v.as_array()) {
                 for item in arr {
@@ -771,7 +793,9 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 .and_then(|v| v.as_str())
             {
                 Some(m) if !m.trim().is_empty() => m,
-                _ if !is_banana_tool && !files.is_empty() => crate::hook_logic::DEFAULT_MEDIA_PROMPT,
+                _ if !is_banana_tool && !files.is_empty() => {
+                    crate::hook_logic::DEFAULT_MEDIA_PROMPT
+                }
                 _ => {
                     return text_result(
                         if is_banana_tool {
@@ -804,7 +828,11 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 .get("model")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
-                .unwrap_or(if is_banana_tool { "banana" } else { &relay.model })
+                .unwrap_or(if is_banana_tool {
+                    "banana"
+                } else {
+                    &relay.model
+                })
                 .to_string();
             let requested_effort = args
                 .get("effort")
@@ -860,7 +888,9 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
             for _ in 0..accounts.len() {
                 let now = now_ms();
                 let idx = if let Some(pos) = accounts.iter().position(|a| {
-                    a.id == cfg.active_account_id && a.cooldown_until_ms <= now && !a.cookie.is_empty()
+                    a.id == cfg.active_account_id
+                        && a.cooldown_until_ms <= now
+                        && !a.cookie.is_empty()
                 }) {
                     pos
                 } else if let Some(pos) = accounts
@@ -873,9 +903,7 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 };
 
                 let picked_model = pick_model(&accounts[idx].available_models, &requested_model);
-                let model_id = picked_model
-                    .map(|m| m.mode_id.clone())
-                    .unwrap_or_default();
+                let model_id = picked_model.map(|m| m.mode_id.clone()).unwrap_or_default();
                 let mode_cat = picked_model.map(|m| m.mode_category).unwrap_or(0);
                 let acc_identity = account_identity_key(&accounts[idx]);
                 let relay_identity = if !relay.account_id.is_empty() {
@@ -886,9 +914,21 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                     String::new()
                 };
                 let switched_account = !relay_identity.is_empty() && relay_identity != acc_identity;
-                let use_conv = if switched_account { "" } else { &relay.gemini_conversation_id };
-                let use_req = if switched_account { "" } else { &relay.parent_request_id };
-                let use_resp = if switched_account { "" } else { &relay.parent_response_id };
+                let use_conv = if switched_account {
+                    ""
+                } else {
+                    &relay.gemini_conversation_id
+                };
+                let use_req = if switched_account {
+                    ""
+                } else {
+                    &relay.parent_request_id
+                };
+                let use_resp = if switched_account {
+                    ""
+                } else {
+                    &relay.parent_response_id
+                };
                 // Strict cross-account isolation: never forward prior account context to a new account.
                 let context_prefix = if switched_account {
                     ""
@@ -960,13 +1000,14 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                         {
                             if looks_like_image_request_with_media(message, !files.is_empty()) {
                                 let had_bound_conv = !use_conv.is_empty();
-                                let mut retry_res: Option<(
+                                type RetryCallResult = (
                                     Result<
                                         (crate::gemini_client::ChatReply, &'static str),
                                         ClientError,
                                     >,
                                     bool,
-                                )> = None;
+                                );
+                                let mut retry_res: Option<RetryCallResult> = None;
                                 if had_bound_conv {
                                     let r1 = send_chat_auto(
                                         base,
@@ -1066,11 +1107,17 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                                         continue;
                                     }
                                     Some((Err(ClientError::AuthExpired(msg)), _)) => {
-                                        return text_result(&crate::hook_logic::redact_sensitive_text(&msg), true);
+                                        return text_result(
+                                            &crate::hook_logic::redact_sensitive_text(&msg),
+                                            true,
+                                        );
                                     }
                                     _ => {}
                                 }
-                            } else if transport_used == "agent" || !use_conv.is_empty() || !files.is_empty() {
+                            } else if transport_used == "agent"
+                                || !use_conv.is_empty()
+                                || !files.is_empty()
+                            {
                                 match send_chat_auto(
                                     base,
                                     &mut accounts[idx],
@@ -1105,13 +1152,17 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                                         continue;
                                     }
                                     Err(ClientError::AuthExpired(msg)) => {
-                                        return text_result(&crate::hook_logic::redact_sensitive_text(&msg), true);
+                                        return text_result(
+                                            &crate::hook_logic::redact_sensitive_text(&msg),
+                                            true,
+                                        );
                                     }
                                     Err(_) => {}
                                 }
                             }
                         }
-                        let _ = record_usage(base, &mut accounts[idx], message.len(), reply.text.len());
+                        let _ =
+                            record_usage(base, &mut accounts[idx], message.len(), reply.text.len());
                         relay.account_id = acc_identity.clone();
                         relay.account_email = accounts[idx].email.clone();
                         relay.model = requested_model;
@@ -1155,7 +1206,10 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                         continue;
                     }
                     Err(e) => {
-                        return text_result(&crate::hook_logic::redact_sensitive_text(&e.to_string()), true);
+                        return text_result(
+                            &crate::hook_logic::redact_sensitive_text(&e.to_string()),
+                            true,
+                        );
                     }
                 }
             }
@@ -1180,7 +1234,8 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
             let wait_secs = args
                 .get("wait_secs")
                 .and_then(|v| v.as_u64())
-                .unwrap_or(180);
+                .unwrap_or(180)
+                .min(600);
             if existing_cid.is_empty() && prompt.is_empty() {
                 return text_result("prompt or conversation_id is required", true);
             }
@@ -1252,7 +1307,9 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                         }
                     }
                 } else if let Some(pos) = accounts.iter().position(|a| {
-                    a.id == cfg.active_account_id && a.cooldown_until_ms <= now && !a.cookie.is_empty()
+                    a.id == cfg.active_account_id
+                        && a.cooldown_until_ms <= now
+                        && !a.cookie.is_empty()
                 }) {
                     pos
                 } else if let Some(pos) = accounts
@@ -1299,18 +1356,27 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                             relay.dirty_since_off = false;
                             let _ = save_relay(base, &relay);
                             if wait_secs == 0 {
-                                let msg = format_veo_pending_output(&started.message, &started.conversation_id);
+                                let msg = format_veo_pending_output(
+                                    &started.message,
+                                    &started.conversation_id,
+                                );
                                 return text_result(&msg, false);
                             }
                             started_this_call = true;
                             started.conversation_id
                         }
                         Err(ClientError::RateLimited429(msg)) => {
-                            let _ = mark_rate_limited_429(base, &mut accounts[idx], COOLDOWN_429_MS);
+                            let _ =
+                                mark_rate_limited_429(base, &mut accounts[idx], COOLDOWN_429_MS);
                             last_err = msg;
                             continue;
                         }
-                        Err(e) => return text_result(&crate::hook_logic::redact_sensitive_text(&e.to_string()), true),
+                        Err(e) => {
+                            return text_result(
+                                &crate::hook_logic::redact_sensitive_text(&e.to_string()),
+                                true,
+                            )
+                        }
                     }
                 };
 
@@ -1344,7 +1410,12 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                         last_err = msg;
                         continue;
                     }
-                    Err(e) => return text_result(&crate::hook_logic::redact_sensitive_text(&e.to_string()), true),
+                    Err(e) => {
+                        return text_result(
+                            &crate::hook_logic::redact_sensitive_text(&e.to_string()),
+                            true,
+                        )
+                    }
                 }
             }
             text_result(&crate::hook_logic::redact_sensitive_text(&last_err), true)
@@ -1370,14 +1441,16 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                 return text_result("No Gemini Web account connected.", true);
             };
             let _ = ensure_fresh_account_cookie(base, &mut accounts[active_idx], false);
-            let active = &accounts[active_idx];
             match action {
                 "list" => {
-                    let limit = args
-                        .get("limit")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(15) as usize;
-                    match list_remote_chats(&active.cookie, limit) {
+                    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(15) as usize;
+                    let mut res = list_remote_chats(&accounts[active_idx].cookie, limit);
+                    if matches!(res, Err(ClientError::AuthExpired(_)))
+                        && ensure_fresh_account_cookie(base, &mut accounts[active_idx], true)
+                    {
+                        res = list_remote_chats(&accounts[active_idx].cookie, limit);
+                    }
+                    match res {
                         Ok(items) => {
                             let arr = items
                                 .into_iter()
@@ -1390,7 +1463,10 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                                 .collect();
                             text_result(&JsonValue::Array(arr).to_json_pretty(), false)
                         }
-                        Err(e) => text_result(&e.to_string(), true),
+                        Err(e) => text_result(
+                            &crate::hook_logic::redact_sensitive_text(&e.to_string()),
+                            true,
+                        ),
                     }
                 }
                 "read" => {
@@ -1398,9 +1474,18 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                         .get("conversation_id")
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    match read_remote_chat(&active.cookie, cid) {
+                    let mut res = read_remote_chat(&accounts[active_idx].cookie, cid);
+                    if matches!(res, Err(ClientError::AuthExpired(_)))
+                        && ensure_fresh_account_cookie(base, &mut accounts[active_idx], true)
+                    {
+                        res = read_remote_chat(&accounts[active_idx].cookie, cid);
+                    }
+                    match res {
                         Ok(txt) => text_result(&txt, false),
-                        Err(e) => text_result(&e.to_string(), true),
+                        Err(e) => text_result(
+                            &crate::hook_logic::redact_sensitive_text(&e.to_string()),
+                            true,
+                        ),
                     }
                 }
                 "bind" => {
@@ -1419,8 +1504,8 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
                     let mut relay = load_relay(base, sk, &cfg.default_model);
                     relay.relay_enabled = true;
                     relay.explicit_off = false;
-                    relay.account_id = account_identity_key(active);
-                    relay.account_email = active.email.clone();
+                    relay.account_id = account_identity_key(&accounts[active_idx]);
+                    relay.account_email = accounts[active_idx].email.clone();
                     relay.gemini_conversation_id = cid.to_string();
                     relay.parent_request_id.clear();
                     relay.parent_response_id.clear();
@@ -1443,7 +1528,10 @@ fn call_tool(base: &Path, name: &str, args: &JsonValue) -> JsonValue {
             let relay = load_relay(base, session_key, &cfg.default_model);
             let res = obj(vec![
                 ("session_key", JsonValue::String(relay.session_key)),
-                ("gemini_conversation_id", JsonValue::String(relay.gemini_conversation_id)),
+                (
+                    "gemini_conversation_id",
+                    JsonValue::String(relay.gemini_conversation_id),
+                ),
                 ("model", JsonValue::String(relay.model)),
                 ("account_email", JsonValue::String(relay.account_email)),
             ]);
@@ -1478,23 +1566,23 @@ pub fn handle_rpc_line(base: &Path, line: &str) -> Option<String> {
     let id = req.get("id").cloned();
 
     // Notifications do not receive responses.
-    let id_val = match id {
-        Some(v) => v,
-        None => return None,
-    };
+    let id_val = id?;
 
     let result = match method {
         "initialize" => obj(vec![
-            ("protocolVersion", JsonValue::String("2024-11-05".to_string())),
             (
-                "capabilities",
-                obj(vec![("tools", obj(vec![]))]),
+                "protocolVersion",
+                JsonValue::String("2024-11-05".to_string()),
             ),
+            ("capabilities", obj(vec![("tools", obj(vec![]))])),
             (
                 "serverInfo",
                 obj(vec![
                     ("name", JsonValue::String("zragy".to_string())),
-                    ("version", JsonValue::String(env!("CARGO_PKG_VERSION").to_string())),
+                    (
+                        "version",
+                        JsonValue::String(env!("CARGO_PKG_VERSION").to_string()),
+                    ),
                 ]),
             ),
         ]),
@@ -1502,7 +1590,10 @@ pub fn handle_rpc_line(base: &Path, line: &str) -> Option<String> {
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or_else(|| obj(vec![]));
             let tname = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or_else(|| obj(vec![]));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| obj(vec![]));
             call_tool(base, tname, &args)
         }
         "ping" => obj(vec![]),
@@ -1515,7 +1606,10 @@ pub fn handle_rpc_line(base: &Path, line: &str) -> Option<String> {
                         "error",
                         obj(vec![
                             ("code", JsonValue::Number(-32601.0)),
-                            ("message", JsonValue::String(format!("Method not found: {}", method))),
+                            (
+                                "message",
+                                JsonValue::String(format!("Method not found: {}", method)),
+                            ),
                         ]),
                     ),
                 ])
@@ -1536,7 +1630,11 @@ pub fn handle_rpc_line(base: &Path, line: &str) -> Option<String> {
 
 const MAX_RPC_LINE_BYTES: usize = 16 * 1024 * 1024;
 
-fn read_bounded_line<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>, limit: usize) -> io::Result<Option<bool>> {
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    limit: usize,
+) -> io::Result<Option<bool>> {
     buf.clear();
     let mut overflow = false;
     loop {
@@ -1580,7 +1678,8 @@ pub fn serve_stdio() {
     let mut reader = stdin.lock();
     let mut out = stdout.lock();
     let mut line_buf = Vec::new();
-    while let Ok(Some(overflow)) = read_bounded_line(&mut reader, &mut line_buf, MAX_RPC_LINE_BYTES) {
+    while let Ok(Some(overflow)) = read_bounded_line(&mut reader, &mut line_buf, MAX_RPC_LINE_BYTES)
+    {
         if overflow {
             let err_resp = obj(vec![
                 ("jsonrpc", JsonValue::String("2.0".to_string())),

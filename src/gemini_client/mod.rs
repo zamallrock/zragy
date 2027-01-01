@@ -95,10 +95,10 @@ impl std::fmt::Display for ClientError {
 pub(super) fn curl_escape_cfg(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('"', "\\\"")
-        .replace('\r', "")
-        .replace('\n', "")
+        .replace(['\0', '\r', '\n'], "")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn curl_request_meta(
     url: &str,
     cookie: &str,
@@ -130,10 +130,16 @@ pub(super) fn curl_request_meta(
     cfg.push_str("write-out = \"\\n__ZRAGY_META__:%{http_code}|%{url_effective}\"\n");
     cfg.push_str("user-agent = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n");
     if !cookie.trim().is_empty() {
-        cfg.push_str(&format!("header = \"Cookie: {}\"\n", curl_escape_cfg(cookie)));
+        cfg.push_str(&format!(
+            "header = \"Cookie: {}\"\n",
+            curl_escape_cfg(cookie)
+        ));
     }
     if let Some(ct) = content_type {
-        cfg.push_str(&format!("header = \"Content-Type: {}\"\n", curl_escape_cfg(ct)));
+        cfg.push_str(&format!(
+            "header = \"Content-Type: {}\"\n",
+            curl_escape_cfg(ct)
+        ));
     }
     for (k, v) in extra_headers {
         cfg.push_str(&format!(
@@ -215,6 +221,7 @@ pub(super) fn curl_request_meta(
     Ok((code, effective_url, body))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn curl_request(
     url: &str,
     cookie: &str,
@@ -248,11 +255,15 @@ pub(super) fn extract_between(haystack: &str, prefix: &str, terminator: char) ->
 }
 
 pub fn extract_email_from_html(html: &str) -> Option<String> {
-    for marker in ["\"email\":\"", "\"oPEP7c\":\"", "aria-label=\"Google Account: "] {
+    for marker in [
+        "\"email\":\"",
+        "\"oPEP7c\":\"",
+        "aria-label=\"Google Account: ",
+    ] {
         if let Some(idx) = html.find(marker) {
             let slice = &html[idx + marker.len()..];
             let end = slice
-                .find(|c: char| c == '"' || c == ')' || c == ' ' || c == '<')
+                .find(['"', ')', ' ', '<'])
                 .unwrap_or(slice.len().min(96));
             let cand = slice[..end].trim();
             if cand.contains('@') && cand.contains('.') && !cand.contains(' ') {
@@ -297,9 +308,8 @@ pub(super) fn extract_gql_signature_from_html(html: &str) -> String {
     let mut rest = html;
     while let Some(idx) = rest.find(key) {
         let after = &rest[idx + key.len()..];
-        let trimmed = after
-            .trim_start_matches(|c: char| c == '"' || c == '\'' || c == ' ' || c == ',' || c == ':');
-        if let Some(end) = trimmed.find(|c: char| c == '"' || c == '\'') {
+        let trimmed = after.trim_start_matches(['"', '\'', ' ', ',', ':']);
+        if let Some(end) = trimmed.find(['"', '\'']) {
             let cand = &trimmed[..end];
             if (24..=80).contains(&cand.len())
                 && cand
@@ -335,18 +345,19 @@ pub(super) fn is_agent_effective_url(eff_url: &str) -> bool {
     path == "/agent"
 }
 
-pub fn parse_session_meta_from_html(code: u16, html: &str, require_csrf: bool) -> Result<SessionMeta, ClientError> {
+pub fn parse_session_meta_from_html(
+    code: u16,
+    html: &str,
+    require_csrf: bool,
+) -> Result<SessionMeta, ClientError> {
     if code == 302 || code == 303 {
         return Err(ClientError::AuthExpired(
             "redirected to Google login".to_string(),
         ));
     }
-    let csrf_token = extract_between(html, "\"SNlM0e\":\"", '"')
-        .unwrap_or_default();
-    let build_label = extract_between(html, "\"cfb2h\":\"", '"')
-        .unwrap_or_default();
-    let session_id = extract_between(html, "\"FdrFJe\":\"", '"')
-        .unwrap_or_default();
+    let csrf_token = extract_between(html, "\"SNlM0e\":\"", '"').unwrap_or_default();
+    let build_label = extract_between(html, "\"cfb2h\":\"", '"').unwrap_or_default();
+    let session_id = extract_between(html, "\"FdrFJe\":\"", '"').unwrap_or_default();
     let email = extract_email_from_html(html).unwrap_or_default();
     let locale = extract_locale_from_html(html);
     let gql_signature = extract_gql_signature_from_html(html);
@@ -393,7 +404,10 @@ pub fn merge_set_cookies(existing_cookie: &str, set_cookie_headers: &[String]) -
     for hdr in set_cookie_headers {
         let lower = hdr.to_ascii_lowercase();
         // Never allow transient expiry/deletion headers to wipe stored cookies.
-        if lower.contains("max-age=0") || lower.contains("01 jan 1970") || lower.contains("01-jan-1970") {
+        if lower.contains("max-age=0")
+            || lower.contains("01 jan 1970")
+            || lower.contains("01-jan-1970")
+        {
             continue;
         }
         let first = hdr.split(';').next().unwrap_or("").trim();
@@ -442,7 +456,10 @@ pub fn rotate_google_cookies(cookie: &str) -> Result<(String, bool), String> {
     cfg.push_str("header = \"Origin: https://accounts.google.com\"\n");
     cfg.push_str("header = \"Referer: https://accounts.google.com/RotateCookiesPage\"\n");
     cfg.push_str("user-agent = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n");
-    cfg.push_str(&format!("header = \"Cookie: {}\"\n", curl_escape_cfg(cookie)));
+    cfg.push_str(&format!(
+        "header = \"Cookie: {}\"\n",
+        curl_escape_cfg(cookie)
+    ));
     cfg.push_str("data-raw = \"[000,\\\"-0000000000000000000\\\"]\"\n");
 
     let mut cmd = Command::new("curl");
@@ -623,7 +640,10 @@ pub fn slugify(raw: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-pub fn probe_models_with_meta(cookie: &str, meta: &SessionMeta) -> Result<Vec<ModelInfo>, ClientError> {
+pub fn probe_models_with_meta(
+    cookie: &str,
+    meta: &SessionMeta,
+) -> Result<Vec<ModelInfo>, ClientError> {
     let source_path = if meta.agent_supported {
         "%2Fagent"
     } else {
@@ -721,7 +741,11 @@ fn collect_models_recursive(val: &JsonValue, out: &mut Vec<ModelInfo>) {
                             .unwrap_or(0) as u32;
                         out.push(ModelInfo {
                             mode_id: id.to_string(),
-                            slug: if slug.is_empty() { id.to_string() } else { slug },
+                            slug: if slug.is_empty() {
+                                id.to_string()
+                            } else {
+                                slug
+                            },
                             display_name: trimmed_name.to_string(),
                             tier,
                             mode_category,
@@ -791,7 +815,6 @@ pub fn build_model_header(model_id: &str) -> Option<String> {
     }
 }
 
-
 pub const FEATURE_MODE_DEEP_RESEARCH: u32 = 1;
 pub const FEATURE_MODE_CANVAS: u32 = 2;
 pub const FEATURE_MODE_VEO: u32 = 11;
@@ -819,7 +842,10 @@ pub fn build_stream_inner_payload(
     feature_mode: Option<u32>,
 ) -> String {
     let prompt_field = if uploaded.is_empty() {
-        format!("[{}]", JsonValue::String(full_prompt.to_string()).to_json_string())
+        format!(
+            "[{}]",
+            JsonValue::String(full_prompt.to_string()).to_json_string()
+        )
     } else {
         let files_json = uploaded
             .iter()
@@ -847,11 +873,13 @@ pub fn build_stream_inner_payload(
     match feature_mode {
         Some(fm) if fm > 0 => {
             // Proto field 2 (index 1) language ["en"] is required when setting field 50 (index 49).
-            let nulls = std::iter::repeat("null")
-                .take(46)
+            let nulls = std::iter::repeat_n("null", 46)
                 .collect::<Vec<_>>()
                 .join(",");
-            format!("[{},[\"en\"],{},{},{}]", prompt_field, conv_field, nulls, fm)
+            format!(
+                "[{},[\"en\"],{},{},{}]",
+                prompt_field, conv_field, nulls, fm
+            )
         }
         _ => format!("[{},null,{}]", prompt_field, conv_field),
     }
@@ -868,6 +896,7 @@ pub fn should_retry_app_generic_error(
         && (!effective_model_id.is_empty() || (conv_id.is_empty() && !has_uploaded_files))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn send_chat(
     cookie: &str,
     message: &str,
@@ -988,6 +1017,7 @@ pub fn cache_reply_images(cookie: &str, reply: &mut ChatReply, cache_dir: &Path,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn send_chat_once(
     cookie: &str,
     message: &str,
@@ -1165,12 +1195,11 @@ pub fn clean_reply_text(raw: &str) -> String {
 pub(super) fn collect_generated_images(val: &JsonValue, urls: &mut Vec<String>) {
     match val {
         JsonValue::String(s) => {
-            if s.starts_with("https://lh3.googleusercontent.com/gg-dl/")
-                || s.starts_with("https://lh3.googleusercontent.com/gg/")
+            if (s.starts_with("https://lh3.googleusercontent.com/gg-dl/")
+                || s.starts_with("https://lh3.googleusercontent.com/gg/"))
+                && !urls.iter().any(|u| u == s)
             {
-                if !urls.iter().any(|u| u == s) {
-                    urls.push(s.clone());
-                }
+                urls.push(s.clone());
             }
         }
         JsonValue::Array(arr) => {
@@ -1241,7 +1270,11 @@ pub fn parse_stream_reply(
                 Err(_) => continue,
             };
             collect_generated_images(&payload, &mut image_urls);
-            if let Some(meta) = payload.as_array().and_then(|a| a.get(1)).and_then(|v| v.as_array()) {
+            if let Some(meta) = payload
+                .as_array()
+                .and_then(|a| a.get(1))
+                .and_then(|v| v.as_array())
+            {
                 if let Some(c) = meta.first().and_then(|v| v.as_str()) {
                     if !c.is_empty() {
                         conv_id = c.to_string();
@@ -1253,7 +1286,11 @@ pub fn parse_stream_reply(
                     }
                 }
             }
-            if let Some(cands) = payload.as_array().and_then(|a| a.get(4)).and_then(|v| v.as_array()) {
+            if let Some(cands) = payload
+                .as_array()
+                .and_then(|a| a.get(4))
+                .and_then(|v| v.as_array())
+            {
                 for (cidx, cand_val) in cands.iter().enumerate() {
                     let cand = match cand_val.as_array() {
                         Some(c) => c,
@@ -1414,26 +1451,23 @@ pub fn list_remote_chats(cookie: &str, limit: usize) -> Result<Vec<RemoteChatIte
 }
 
 fn collect_remote_chats(val: &JsonValue, out: &mut Vec<RemoteChatItem>) {
-    match val {
-        JsonValue::Array(arr) => {
-            if arr.len() >= 2 {
-                if let (Some(id), Some(title)) = (arr[0].as_str(), arr[1].as_str()) {
-                    if id.starts_with("c_") && id.len() >= 10 && !title.trim().is_empty() {
-                        if !out.iter().any(|x| x.conversation_id == id) {
-                            out.push(RemoteChatItem {
-                                conversation_id: id.to_string(),
-                                title: title.trim().to_string(),
-                            });
-                        }
-                        return;
+    if let JsonValue::Array(arr) = val {
+        if arr.len() >= 2 {
+            if let (Some(id), Some(title)) = (arr[0].as_str(), arr[1].as_str()) {
+                if id.starts_with("c_") && id.len() >= 10 && !title.trim().is_empty() {
+                    if !out.iter().any(|x| x.conversation_id == id) {
+                        out.push(RemoteChatItem {
+                            conversation_id: id.to_string(),
+                            title: title.trim().to_string(),
+                        });
                     }
+                    return;
                 }
             }
-            for item in arr {
-                collect_remote_chats(item, out);
-            }
         }
-        _ => {}
+        for item in arr {
+            collect_remote_chats(item, out);
+        }
     }
 }
 
@@ -1506,14 +1540,20 @@ pub fn read_remote_chat(cookie: &str, conv_id: &str) -> Result<String, ClientErr
         }
     }
     if snippets.is_empty() {
-        return Ok(format!("Percakapan {} ditemukan tetapi tidak ada teks yang bisa diekstrak.", cid));
+        return Ok(format!(
+            "Percakapan {} ditemukan tetapi tidak ada teks yang bisa diekstrak.",
+            cid
+        ));
     }
     Ok(snippets.join("\n\n---\n\n"))
 }
 
-
 fn collect_chat_turns(payload: &JsonValue, out: &mut Vec<String>) {
-    let turns = match payload.as_array().and_then(|a| a.first()).and_then(|v| v.as_array()) {
+    let turns = match payload
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_array())
+    {
         Some(t) => t,
         None => return,
     };
@@ -1554,7 +1594,6 @@ fn collect_chat_turns(payload: &JsonValue, out: &mut Vec<String>) {
     }
 }
 
-
 #[allow(clippy::too_many_arguments)]
 pub fn send_chat_auto(
     base: &Path,
@@ -1571,9 +1610,8 @@ pub fn send_chat_auto(
     feature_mode: Option<u32>,
     transport: &str,
 ) -> Result<(ChatReply, &'static str), ClientError> {
-    let force_app = transport.eq_ignore_ascii_case("app")
-        || feature_mode.is_some()
-        || !files.is_empty();
+    let force_app =
+        transport.eq_ignore_ascii_case("app") || feature_mode.is_some() || !files.is_empty();
 
     if !force_app {
         match send_agent_chat(
@@ -1652,9 +1690,7 @@ pub fn is_gemini_generic_error_reply(text: &str) -> bool {
     if trimmed.is_empty() || trimmed.chars().count() > 280 || trimmed.contains("```") {
         return false;
     }
-    let normalized = trimmed
-        .replace('\u{2019}', "'")
-        .replace('\u{2018}', "'");
+    let normalized = trimmed.replace(['\u{2019}', '\u{2018}'], "'");
     let lower = normalized.to_ascii_lowercase();
     let len = lower.chars().count();
     let is_quoted_en_error = lower.contains("\"i encountered an error\"")
@@ -1711,9 +1747,7 @@ pub fn is_gemini_generic_error_reply(text: &str) -> bool {
             && (lower.contains("coba lagi")
                 || lower.contains("sesuatu yang lain")
                 || lower.contains("tidak dapat memproses")))
-        || (len <= 160
-            && lower.contains("ada yang tidak beres")
-            && lower.contains("coba lagi"))
+        || (len <= 160 && lower.contains("ada yang tidak beres") && lower.contains("coba lagi"))
         || (len <= 180
             && lower.contains("having trouble")
             && (lower.contains("try again") || lower.contains("right now")))

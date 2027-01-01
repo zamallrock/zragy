@@ -247,7 +247,11 @@ fn main() {
                         }
                         println!(
                             "synced {} (models={}, agent_supported={})",
-                            if acc.email.is_empty() { &acc.id } else { &acc.email },
+                            if acc.email.is_empty() {
+                                &acc.id
+                            } else {
+                                &acc.email
+                            },
                             acc.available_models.len(),
                             acc.agent_supported
                         );
@@ -275,7 +279,11 @@ fn main() {
             let mut ok = 0usize;
             for acc in accounts.iter_mut() {
                 let changed = ensure_fresh_account_cookie(&base, acc, true);
-                let label = if acc.email.is_empty() { &acc.id } else { &acc.email };
+                let label = if acc.email.is_empty() {
+                    &acc.id
+                } else {
+                    &acc.email
+                };
                 if acc.last_cookie_refresh_ms > 0 {
                     println!("refreshed {} (updated={})", label, changed);
                     ok += 1;
@@ -419,7 +427,25 @@ fn main() {
                             i += 1;
                         }
                     }
-                    let raw = match fs::read_to_string(path) {
+                    const MAX_COOKIES_BYTES: u64 = 2 * 1024 * 1024;
+                    let raw = match fs::symlink_metadata(path).and_then(|m| {
+                        if m.file_type().is_symlink() || !m.file_type().is_file() {
+                            return Err(std::io::Error::other("non-regular cookies file"));
+                        }
+                        if m.len() > MAX_COOKIES_BYTES {
+                            return Err(std::io::Error::other("cookies file exceeds 2 MiB limit"));
+                        }
+                        let mut s = String::new();
+                        let f = fs::File::open(path)?;
+                        std::io::Read::read_to_string(
+                            &mut std::io::Read::take(f, MAX_COOKIES_BYTES + 1),
+                            &mut s,
+                        )?;
+                        if s.len() as u64 > MAX_COOKIES_BYTES {
+                            return Err(std::io::Error::other("cookies file exceeds 2 MiB limit"));
+                        }
+                        Ok(s)
+                    }) {
                         Ok(s) => s,
                         Err(e) => {
                             eprintln!("Failed to read {}: {}", path, e);
@@ -515,7 +541,9 @@ fn main() {
             let pos = accounts
                 .iter()
                 .position(|a| {
-                    a.id == cfg.active_account_id && a.cooldown_until_ms <= now && !a.cookie.is_empty()
+                    a.id == cfg.active_account_id
+                        && a.cooldown_until_ms <= now
+                        && !a.cookie.is_empty()
                 })
                 .or_else(|| {
                     accounts
@@ -577,7 +605,8 @@ fn main() {
                                 Some(FEATURE_MODE_NANO_BANANA),
                                 "app",
                             ) {
-                                if !r2.images.is_empty() || !is_gemini_generic_error_reply(&r2.text) {
+                                if !r2.images.is_empty() || !is_gemini_generic_error_reply(&r2.text)
+                                {
                                     reply = r2;
                                 }
                             }
@@ -627,7 +656,7 @@ fn main() {
                     files.push(args[i + 1].clone());
                     i += 2;
                 } else if args[i] == "--wait" && i + 1 < args.len() {
-                    wait_secs = args[i + 1].parse::<u64>().unwrap_or(180);
+                    wait_secs = args[i + 1].parse::<u64>().unwrap_or(180).min(600);
                     i += 2;
                 } else {
                     prompt_parts.push(args[i].clone());
@@ -644,9 +673,16 @@ fn main() {
             let now = now_ms();
             let idx = match accounts
                 .iter()
-                .position(|a| a.id == cfg.active_account_id && a.cooldown_until_ms <= now && !a.cookie.is_empty())
-                .or_else(|| accounts.iter().position(|a| a.cooldown_until_ms <= now && !a.cookie.is_empty()))
-            {
+                .position(|a| {
+                    a.id == cfg.active_account_id
+                        && a.cooldown_until_ms <= now
+                        && !a.cookie.is_empty()
+                })
+                .or_else(|| {
+                    accounts
+                        .iter()
+                        .position(|a| a.cooldown_until_ms <= now && !a.cookie.is_empty())
+                }) {
                 Some(i) => i,
                 None => {
                     eprintln!("No ready Gemini Web account available.");
@@ -655,7 +691,12 @@ fn main() {
             };
             match start_video_generation(&accounts[idx].cookie, &prompt, "", "", "", &files) {
                 Ok(started) => {
-                    let _ = record_usage(&base, &mut accounts[idx], prompt.len(), started.message.len());
+                    let _ = record_usage(
+                        &base,
+                        &mut accounts[idx],
+                        prompt.len(),
+                        started.message.len(),
+                    );
                     println!("conversation_id: {}", started.conversation_id);
                     println!("{}", started.message);
                     if wait_secs > 0 {
@@ -701,7 +742,7 @@ fn main() {
             let mut wait_secs: u64 = 180;
             if args.get(2).map(|s| s.as_str()) == Some("--wait") {
                 if let Some(v) = args.get(3) {
-                    wait_secs = v.parse::<u64>().unwrap_or(180);
+                    wait_secs = v.parse::<u64>().unwrap_or(180).min(600);
                 }
             }
             let cfg = load_config(&base);
@@ -739,7 +780,8 @@ fn main() {
         "save" => {
             let session_arg = args.get(1).map(|s| s.trim()).unwrap_or("latest");
             let selector = args.get(2).map(|s| s.trim()).unwrap_or("");
-            let session_key = if session_arg.is_empty() || session_arg.eq_ignore_ascii_case("latest")
+            let session_key = if session_arg.is_empty()
+                || session_arg.eq_ignore_ascii_case("latest")
             {
                 let relays = base.join("relays");
                 let mut newest: Option<(std::time::SystemTime, String)> = None;
