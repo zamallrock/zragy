@@ -98,60 +98,93 @@ pub(super) fn curl_escape_cfg(s: &str) -> String {
         .replace(['\0', '\r', '\n'], "")
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn curl_request_meta(
-    url: &str,
-    cookie: &str,
-    post_body: Option<&str>,
-    content_type: Option<&str>,
-    extra_headers: &[(&str, String)],
-    timeout_secs: u64,
-    stall_timeout_secs: Option<u64>,
-    allow_partial_timeout: bool,
-    follow_redirects: bool,
-    allow_http_error: bool,
-) -> Result<(u16, String, String), ClientError> {
-    let mut cfg = String::new();
-    cfg.push_str(&format!("url = \"{}\"\n", curl_escape_cfg(url)));
-    cfg.push_str("silent\n");
-    cfg.push_str("show-error\n");
-    cfg.push_str("compressed\n");
-    cfg.push_str("proto = \"=https\"\n");
-    if follow_redirects {
-        cfg.push_str("location\n");
-        cfg.push_str("proto-redir = \"=https\"\n");
-        cfg.push_str("max-redirs = 5\n");
+pub(super) fn is_valid_rfc1123_host(host_lc: &str) -> bool {
+    if host_lc.is_empty()
+        || host_lc.len() > 253
+        || host_lc.starts_with('.')
+        || host_lc.ends_with('.')
+    {
+        return false;
     }
-    cfg.push_str(&format!("max-time = {}\n", timeout_secs));
-    if let Some(st) = stall_timeout_secs {
-        cfg.push_str("speed-limit = 100\n");
-        cfg.push_str(&format!("speed-time = {}\n", st));
-    }
-    cfg.push_str("write-out = \"\\n__ZRAGY_META__:%{http_code}|%{url_effective}\"\n");
-    cfg.push_str("user-agent = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n");
-    if !cookie.trim().is_empty() {
-        cfg.push_str(&format!(
-            "header = \"Cookie: {}\"\n",
-            curl_escape_cfg(cookie)
-        ));
-    }
-    if let Some(ct) = content_type {
-        cfg.push_str(&format!(
-            "header = \"Content-Type: {}\"\n",
-            curl_escape_cfg(ct)
-        ));
-    }
-    for (k, v) in extra_headers {
-        cfg.push_str(&format!(
-            "header = \"{}: {}\"\n",
-            curl_escape_cfg(k),
-            curl_escape_cfg(v)
-        ));
-    }
-    if let Some(body) = post_body {
-        cfg.push_str(&format!("data-raw = \"{}\"\n", curl_escape_cfg(body)));
-    }
+    host_lc.split('.').all(|label| {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        bytes[0].is_ascii_alphanumeric()
+            && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+    })
+}
 
+pub(super) fn resolve_https_redirect(current: &str, location: &str) -> Option<String> {
+    let loc = location.trim();
+    if loc.is_empty()
+        || loc.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '@' | '\\' | '{' | '}' | '[' | ']')
+        })
+    {
+        return None;
+    }
+    if loc.starts_with("https://") {
+        return Some(loc.to_string());
+    }
+    if loc.starts_with("//") {
+        return Some(format!("https:{}", loc));
+    }
+    if loc.starts_with('/') {
+        let rest = current.strip_prefix("https://")?;
+        let origin_end = rest.find(&['/', '?', '#'][..]).unwrap_or(rest.len());
+        let origin = &rest[..origin_end];
+        return Some(format!("https://{}{}", origin, loc));
+    }
+    None
+}
+
+pub fn classify_gemini_redirect(current_url: &str, location: &str) -> Result<String, ClientError> {
+    let next_url = resolve_https_redirect(current_url, location).ok_or_else(|| {
+        ClientError::Network("redirect blocked for security: invalid redirect URL".to_string())
+    })?;
+    let rest = &next_url["https://".len()..];
+    let authority = rest.split(&['/', '?', '#'][..]).next().unwrap_or("");
+    if authority.is_empty() || authority.starts_with('[') {
+        return Err(ClientError::Network(
+            "redirect blocked for security: invalid redirect URL".to_string(),
+        ));
+    }
+    let host = match authority.split_once(':') {
+        Some((h, port)) => {
+            if port != "443" {
+                return Err(ClientError::Network(
+                    "redirect blocked for security: disallowed port".to_string(),
+                ));
+            }
+            h
+        }
+        None => authority,
+    };
+    let host_lc = host.to_ascii_lowercase();
+    if !is_valid_rfc1123_host(&host_lc) {
+        return Err(ClientError::Network(
+            "redirect blocked for security: invalid host".to_string(),
+        ));
+    }
+    if host_lc == "accounts.google.com" {
+        return Err(ClientError::AuthExpired(
+            "redirected to Google login".to_string(),
+        ));
+    }
+    if host_lc != "gemini.google.com" {
+        return Err(ClientError::Network(
+            "redirect blocked for security: disallowed host".to_string(),
+        ));
+    }
+    Ok(next_url)
+}
+
+pub(super) fn run_curl_with_stdin_config(cfg: &str) -> Result<std::process::Output, String> {
     let mut cmd = Command::new("curl");
     cmd.arg("-q").arg("--config").arg("-");
     if let Ok(ca) = env::var("SSL_CERT_FILE") {
@@ -165,60 +198,146 @@ pub(super) fn curl_request_meta(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| ClientError::Network(format!("spawn curl failed: {}", e)))?;
+        .map_err(|e| format!("spawn curl failed: {}", e))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(cfg.as_bytes())
-            .map_err(|e| ClientError::Network(format!("write curl config failed: {}", e)))?;
-    }
-
-    let out = child
-        .wait_with_output()
-        .map_err(|e| ClientError::Network(format!("wait curl failed: {}", e)))?;
-
-    let marker = "\n__ZRAGY_META__:";
-    if !out.status.success() {
-        if allow_partial_timeout && out.status.code() == Some(28) {
-            let partial = String::from_utf8_lossy(&out.stdout).to_string();
-            if partial.contains("wrb.fr") || partial.contains("\"generate\"") {
-                let cleaned = if let Some(idx) = partial.rfind(marker) {
-                    partial[..idx].to_string()
-                } else {
-                    partial
-                };
-                return Ok((200, url.to_string(), cleaned));
-            }
+        if let Err(we) = stdin.write_all(cfg.as_bytes()) {
+            drop(stdin);
+            let _ = child.kill();
+            let stderr_msg = match child.wait_with_output() {
+                Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                Err(_) => String::new(),
+            };
+            return Err(if stderr_msg.is_empty() {
+                format!("write curl config failed: {}", we)
+            } else {
+                format!("write curl config failed: {} ({})", we, stderr_msg)
+            });
         }
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(ClientError::Network(if stderr.is_empty() {
-            format!("curl exit {}", out.status)
-        } else {
-            stderr
-        }));
     }
 
-    let full = String::from_utf8_lossy(&out.stdout).to_string();
-    let (body, code, effective_url) = if let Some(idx) = full.rfind(marker) {
-        let meta_str = full[idx + marker.len()..].trim();
-        let (code_str, eff) = meta_str.split_once('|').unwrap_or((meta_str, url));
-        let code = code_str.trim().parse::<u16>().unwrap_or(0);
-        (full[..idx].to_string(), code, eff.trim().to_string())
-    } else {
-        (full, 0, url.to_string())
-    };
+    child
+        .wait_with_output()
+        .map_err(|e| format!("wait curl failed: {}", e))
+}
 
-    if !allow_http_error {
-        if code == 429 {
-            return Err(ClientError::RateLimited429(
-                "upstream returned HTTP 429".to_string(),
+#[allow(clippy::too_many_arguments)]
+pub(super) fn curl_request_meta(
+    url: &str,
+    cookie: &str,
+    post_body: Option<&str>,
+    content_type: Option<&str>,
+    extra_headers: &[(&str, String)],
+    timeout_secs: u64,
+    stall_timeout_secs: Option<u64>,
+    allow_partial_timeout: bool,
+    follow_redirects: bool,
+    allow_http_error: bool,
+) -> Result<(u16, String, String), ClientError> {
+    let marker = "\n__ZRAGY_META__:";
+    let max_hops = if follow_redirects { 5 } else { 0 };
+    let mut current_url = url.to_string();
+    let mut current_post_body = post_body;
+    let mut current_content_type = content_type;
+
+    for hop in 0..=max_hops {
+        let mut cfg = String::new();
+        cfg.push_str(&format!("url = \"{}\"\n", curl_escape_cfg(&current_url)));
+        cfg.push_str("globoff\n");
+        cfg.push_str("silent\n");
+        cfg.push_str("show-error\n");
+        cfg.push_str("compressed\n");
+        cfg.push_str("proto = \"=https\"\n");
+        cfg.push_str(&format!("max-time = {}\n", timeout_secs));
+        if let Some(st) = stall_timeout_secs {
+            cfg.push_str("speed-limit = 100\n");
+            cfg.push_str(&format!("speed-time = {}\n", st));
+        }
+        cfg.push_str("write-out = \"\\n__ZRAGY_META__:%{http_code}|%{redirect_url}\"\n");
+        cfg.push_str("user-agent = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n");
+        if !cookie.trim().is_empty() {
+            cfg.push_str(&format!(
+                "header = \"Cookie: {}\"\n",
+                curl_escape_cfg(cookie)
             ));
         }
-        if code == 401 || code == 403 {
-            return Err(ClientError::AuthExpired(format!("upstream HTTP {}", code)));
+        if let Some(ct) = current_content_type {
+            cfg.push_str(&format!(
+                "header = \"Content-Type: {}\"\n",
+                curl_escape_cfg(ct)
+            ));
         }
+        for (k, v) in extra_headers {
+            cfg.push_str(&format!(
+                "header = \"{}: {}\"\n",
+                curl_escape_cfg(k),
+                curl_escape_cfg(v)
+            ));
+        }
+        if let Some(body) = current_post_body {
+            cfg.push_str(&format!("data-raw = \"{}\"\n", curl_escape_cfg(body)));
+        }
+
+        let out = run_curl_with_stdin_config(&cfg).map_err(ClientError::Network)?;
+
+        if !out.status.success() {
+            if allow_partial_timeout && out.status.code() == Some(28) {
+                let partial = String::from_utf8_lossy(&out.stdout).to_string();
+                if partial.contains("wrb.fr") || partial.contains("\"generate\"") {
+                    let cleaned = if let Some(idx) = partial.rfind(marker) {
+                        partial[..idx].to_string()
+                    } else {
+                        partial
+                    };
+                    return Ok((200, current_url, cleaned));
+                }
+            }
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(ClientError::Network(if stderr.is_empty() {
+                format!("curl exit {}", out.status)
+            } else {
+                stderr
+            }));
+        }
+
+        let full = String::from_utf8_lossy(&out.stdout).to_string();
+        let (body, code, redir_str) = if let Some(idx) = full.rfind(marker) {
+            let meta_str = full[idx + marker.len()..].trim();
+            let (code_str, redir) = meta_str.split_once('|').unwrap_or((meta_str, ""));
+            let code = code_str.trim().parse::<u16>().unwrap_or(0);
+            (full[..idx].to_string(), code, redir.trim().to_string())
+        } else {
+            (full, 0, String::new())
+        };
+
+        if follow_redirects && matches!(code, 301 | 302 | 303 | 307 | 308) && !redir_str.is_empty()
+        {
+            let next_url = classify_gemini_redirect(&current_url, &redir_str)?;
+            if hop == max_hops {
+                return Err(ClientError::Network("too many redirects".to_string()));
+            }
+            if matches!(code, 301..=303) {
+                current_post_body = None;
+                current_content_type = None;
+            }
+            current_url = next_url;
+            continue;
+        }
+
+        if !allow_http_error {
+            if code == 429 {
+                return Err(ClientError::RateLimited429(
+                    "upstream returned HTTP 429".to_string(),
+                ));
+            }
+            if code == 401 || code == 403 {
+                return Err(ClientError::AuthExpired(format!("upstream HTTP {}", code)));
+            }
+        }
+        return Ok((code, current_url, body));
     }
-    Ok((code, effective_url, body))
+
+    Err(ClientError::Network("too many redirects".to_string()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -262,9 +381,12 @@ pub fn extract_email_from_html(html: &str) -> Option<String> {
     ] {
         if let Some(idx) = html.find(marker) {
             let slice = &html[idx + marker.len()..];
-            let end = slice
+            let mut end = slice
                 .find(['"', ')', ' ', '<'])
-                .unwrap_or(slice.len().min(96));
+                .unwrap_or_else(|| slice.len().min(96));
+            while end > 0 && !slice.is_char_boundary(end) {
+                end -= 1;
+            }
             let cand = slice[..end].trim();
             if cand.contains('@') && cand.contains('.') && !cand.contains(' ') {
                 return Some(cand.to_ascii_lowercase());
@@ -439,6 +561,75 @@ pub fn merge_set_cookies(existing_cookie: &str, set_cookie_headers: &[String]) -
     (merged.join("; "), changed)
 }
 
+fn parse_http_status_line(line: &str) -> Option<(u16, &str)> {
+    let bytes = line.as_bytes();
+    if bytes.len() < 10 || !bytes[..5].eq_ignore_ascii_case(b"http/") {
+        return None;
+    }
+    let sp = line.find(' ')?;
+    let rest = line[sp + 1..].trim_start();
+    if rest.len() < 3 || !rest.as_bytes()[..3].iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if rest.len() > 3 && rest.as_bytes()[3] != b' ' && rest.as_bytes()[3] != b'\t' {
+        return None;
+    }
+    let code = rest[..3].parse::<u16>().ok()?;
+    let reason = rest[3..].trim();
+    Some((code, reason))
+}
+
+pub fn parse_rotate_cookies_response(raw: &str) -> Result<Vec<String>, String> {
+    let mut in_block = false;
+    let mut block_status: Option<u16> = None;
+    let mut block_skip_preamble = false;
+    let mut block_cookies: Vec<String> = Vec::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.is_empty() {
+            if !in_block {
+                continue;
+            }
+            if block_skip_preamble {
+                in_block = false;
+                block_status = None;
+                block_skip_preamble = false;
+                block_cookies.clear();
+                continue;
+            }
+            break;
+        }
+        if !in_block {
+            if let Some((code, reason)) = parse_http_status_line(trimmed) {
+                let reason_lc = reason.to_ascii_lowercase();
+                let is_preamble = (100..200).contains(&code)
+                    || (code == 200
+                        && (reason_lc.contains("connection established")
+                            || reason_lc.contains("tunnel established")));
+                in_block = true;
+                block_status = Some(code);
+                block_skip_preamble = is_preamble;
+                block_cookies.clear();
+            }
+            continue;
+        }
+        if !block_skip_preamble {
+            if let Some((name, val)) = trimmed.split_once(':') {
+                if name.trim().eq_ignore_ascii_case("set-cookie") {
+                    block_cookies.push(val.trim().to_string());
+                }
+            }
+        }
+    }
+
+    if !block_skip_preamble && block_status == Some(200) {
+        Ok(block_cookies)
+    } else {
+        Err("RotateCookies returned non-200 status".to_string())
+    }
+}
+
 /// Call Google's live `RotateCookies` endpoint using curl stdin config (cookie never in argv).
 pub fn rotate_google_cookies(cookie: &str) -> Result<(String, bool), String> {
     if cookie.trim().is_empty() {
@@ -446,6 +637,7 @@ pub fn rotate_google_cookies(cookie: &str) -> Result<(String, bool), String> {
     }
     let mut cfg = String::new();
     cfg.push_str("url = \"https://accounts.google.com/RotateCookies\"\n");
+    cfg.push_str("globoff\n");
     cfg.push_str("request = \"POST\"\n");
     cfg.push_str("silent\n");
     cfg.push_str("show-error\n");
@@ -462,27 +654,7 @@ pub fn rotate_google_cookies(cookie: &str) -> Result<(String, bool), String> {
     ));
     cfg.push_str("data-raw = \"[000,\\\"-0000000000000000000\\\"]\"\n");
 
-    let mut cmd = Command::new("curl");
-    cmd.arg("-q").arg("--config").arg("-");
-    if let Ok(ca) = env::var("SSL_CERT_FILE") {
-        if !ca.trim().is_empty() {
-            cmd.env("SSL_CERT_FILE", ca);
-        }
-    }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("spawn curl rotate: {}", e))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(cfg.as_bytes())
-            .map_err(|e| format!("stdin curl rotate: {}", e))?;
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("wait curl rotate: {}", e))?;
+    let out = run_curl_with_stdin_config(&cfg)?;
     if !out.status.success() {
         return Err(format!(
             "curl rotate failed: {}",
@@ -491,34 +663,7 @@ pub fn rotate_google_cookies(cookie: &str) -> Result<(String, bool), String> {
     }
 
     let raw = String::from_utf8_lossy(&out.stdout);
-    let mut status_ok = false;
-    let mut set_cookies: Vec<String> = Vec::new();
-    for line in raw.lines() {
-        let trimmed = line.trim_end_matches('\r');
-        if trimmed.is_empty() {
-            // Stop at the first empty line after we have seen headers for the final response block.
-            if status_ok || !set_cookies.is_empty() {
-                break;
-            }
-            continue;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("http/") {
-            status_ok = trimmed.contains(" 200");
-        } else if let Some(rest) = trimmed
-            .strip_prefix("set-cookie:")
-            .or_else(|| trimmed.strip_prefix("Set-Cookie:"))
-        {
-            set_cookies.push(rest.trim().to_string());
-        } else if lower.starts_with("set-cookie:") {
-            if let Some((_, val)) = trimmed.split_once(':') {
-                set_cookies.push(val.trim().to_string());
-            }
-        }
-    }
-    if !status_ok {
-        return Err("RotateCookies returned non-200 status".to_string());
-    }
+    let set_cookies = parse_rotate_cookies_response(&raw)?;
     Ok(merge_set_cookies(cookie, &set_cookies))
 }
 
@@ -596,7 +741,7 @@ pub fn fetch_app_session_meta(cookie: &str) -> Result<SessionMeta, ClientError> 
 pub fn fetch_session_meta(cookie: &str) -> Result<SessionMeta, ClientError> {
     let require_csrf = !cookie.is_empty();
     // Probe /agent first so accounts with Agent access automatically use GraphQL.
-    if let Ok((code, eff_url, html)) = curl_request_meta(
+    match curl_request_meta(
         "https://gemini.google.com/agent",
         cookie,
         None,
@@ -608,17 +753,21 @@ pub fn fetch_session_meta(cookie: &str) -> Result<SessionMeta, ClientError> {
         true,
         true,
     ) {
-        if eff_url.contains("accounts.google.com") {
-            return Err(ClientError::AuthExpired(
-                "redirected to Google login".to_string(),
-            ));
-        }
-        if code == 200 && is_agent_effective_url(&eff_url) {
-            if let Ok(mut meta) = parse_session_meta_from_html(code, &html, require_csrf) {
-                meta.agent_supported = true;
-                return Ok(meta);
+        Ok((code, eff_url, html)) => {
+            if eff_url.contains("accounts.google.com") {
+                return Err(ClientError::AuthExpired(
+                    "redirected to Google login".to_string(),
+                ));
+            }
+            if code == 200 && is_agent_effective_url(&eff_url) {
+                if let Ok(mut meta) = parse_session_meta_from_html(code, &html, require_csrf) {
+                    meta.agent_supported = true;
+                    return Ok(meta);
+                }
             }
         }
+        Err(ClientError::AuthExpired(m)) => return Err(ClientError::AuthExpired(m)),
+        Err(_) => {}
     }
 
     fetch_app_session_meta(cookie)

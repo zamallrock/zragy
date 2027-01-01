@@ -806,11 +806,22 @@ pub fn load_accounts(base: &Path) -> Vec<Account> {
     out
 }
 
+pub fn account_matches_target(acc: &Account, target: &str) -> bool {
+    let t = target.trim();
+    if t.is_empty() {
+        return false;
+    }
+    acc.id == t || (!acc.email.is_empty() && acc.email.eq_ignore_ascii_case(t))
+}
+
 pub fn remove_account(base: &Path, id_or_email: &str) -> Result<bool, String> {
+    if id_or_email.trim().is_empty() {
+        return Ok(false);
+    }
     let accounts = load_accounts(base);
     let target = accounts
         .iter()
-        .find(|a| a.id == id_or_email || a.email.eq_ignore_ascii_case(id_or_email));
+        .find(|a| account_matches_target(a, id_or_email));
     if let Some(acc) = target {
         let path = accounts_dir(base).join(format!("{}.json", sanitize_session_key(&acc.id)));
         if path.exists() {
